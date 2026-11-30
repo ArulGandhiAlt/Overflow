@@ -49,7 +49,7 @@
  * revision: the two must be free to move on their own schedules.
  */
 
-// Comment-only touches satisfy the file-level legal-revision gate.
+// Comment-only touches satisfy the per-commit legal-revision gate.
 export interface LegalRevision {
   /** Stable identity of the document; matches the marker on its page. */
   readonly document: string;
@@ -61,14 +61,14 @@ export interface LegalRevision {
 
 export const TERMS_REVISION: LegalRevision = {
   document: "terms",
-  version: "1.3",
-  effectiveDate: "2026-10-23",
+  version: "1.4",
+  effectiveDate: "2026-11-29",
 };
 
 export const ACCOUNT_DATA_REVISION: LegalRevision = {
   document: "account-data",
-  version: "1.20",
-  effectiveDate: "2026-11-26",
+  version: "1.21",
+  effectiveDate: "2026-11-30",
 };
 
 // The rules page is a legal document too, and a stronger one for disputes: the

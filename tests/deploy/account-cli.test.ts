@@ -163,8 +163,7 @@ const accountScriptPrefix = "node --experimental-transform-types --import ./scri
 
 function extractAccountCommands(markdown: string): string[] {
   const section = markdown.split(/^## Account deletion and export\r?$/m)[1]?.split(/^## /m)[0] ?? "";
-  return [...section.matchAll(/^```bash\r?\n([\s\S]*?)^```\s*$/gm)]
-    .flatMap((block) => block[1]!.split(/\r?\n/))
+  return [...section.matchAll(/^```bash\r?\n([\s\S]*?)^```\s*$/gm)].flatMap((block) => block[1]!.split(/\r?\n/))
     .filter((line) => line.startsWith(accountScriptPrefix));
 }
 
@@ -176,9 +175,7 @@ const documentedCommands = extractAccountCommands(operating);
  * being silently passed through.
  */
 function documentedArgumentWords(command: string, githubUserId: number): string[] {
-  const words = command
-    .replaceAll("<github-user-id>", String(githubUserId))
-    .replaceAll("<forge-id>", String(githubUserId))
+  const words = command.replaceAll("<github-user-id>", String(githubUserId)).replaceAll("<forge-id>", String(githubUserId))
     .replaceAll("<provider>", "github")
     .replaceAll("<forge-origin>", "https://github.com")
     .trim()
@@ -228,12 +225,7 @@ describe("documented account commands", () => {
       const result = spawnDocumented(words, { PATH: process.env.PATH!, HOME: home });
       expect(result.status).toBe(1);
       expect(result.stdout.trim()).toBe('{"failure":"ACCOUNT_COMMAND_FAILED"}');
-      for (const loadingError of [
-        "ERR_MODULE_NOT_FOUND",
-        "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX",
-        "Cannot find package",
-        "SyntaxError",
-      ]) {
+      for (const loadingError of ["ERR_MODULE_NOT_FOUND", "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX", "Cannot find package", "SyntaxError"]) {
         expect(result.stderr).not.toContain(loadingError);
       }
     } finally {
@@ -272,11 +264,7 @@ describe("account CLI with PostgreSQL", () => {
   }
 
   beforeAll(async () => {
-    started = await startPostgresContainer({
-      database: "account_cli_test",
-      user: "account_cli_test",
-      password: "account_cli_test",
-    });
+    started = await startPostgresContainer({ database: "account_cli_test", user: "account_cli_test", password: "account_cli_test" });
     process.env.OVERFLOW_DATABASE_URL = started.databaseUrl;
     sql = getSql();
     await runMigrations();
@@ -321,24 +309,31 @@ describe("account CLI with PostgreSQL", () => {
     expect(JSON.parse(repeat.lines[0]!).alreadyDeleted).toBe(true);
   });
 
-  it("refuses a sponsor with an active registration, naming the repository", async () => {
-    const githubUserId = await seedUser("blocked-sponsor");
+  it.each([["delete", "SPONSOR_BLOCKED"], ["delete", "TEAM_LEAD_BLOCKED"], ["remove-forge", "TEAM_LEAD_BLOCKED"]])("%s refuses with %s, naming what blocks it", async (command, kind) => {
+    const login = `blocked-${command}-${kind}`;
+    const githubUserId = await seedUser(login);
     const [account] = await sql<{ id: string }[]>`select id from users where github_user_id = ${githubUserId}`;
-    await sql`
-      insert into registered_repositories
-        (github_repository_id, owner_name, sponsor_id, visibility, github_webhook_id,
-         difficulty_scheme, reconciliation_not_before)
-      values (${nextGithubUserId() + 10_000}, 'octocat/hello-world', ${account!.id}, 'PUBLIC',
-        ${nextGithubUserId() + 10_000}, ${sql.json(validDifficultyScheme())}, now() + interval '1 day')
-    `;
+    let blocker: Record<string, unknown>;
+    if (kind === "SPONSOR_BLOCKED") {
+      await sql`
+        insert into registered_repositories
+          (github_repository_id, owner_name, sponsor_id, visibility, github_webhook_id,
+           difficulty_scheme, reconciliation_not_before)
+        values (${nextGithubUserId() + 10_000}, 'octocat/hello-world', ${account!.id}, 'PUBLIC',
+          ${nextGithubUserId() + 10_000}, ${sql.json(validDifficultyScheme())}, now() + interval '1 day')
+      `;
+      blocker = { repositories: [{ ownerName: "octocat/hello-world", provider: "github", instanceUrl: null }] };
+    } else {
+      const [team] = await sql<{ id: string; name: string }[]>`insert into teams (lead_id, name) values (${account!.id}, ${login}) returning id, name`;
+      await sql`insert into team_memberships (team_id, user_id) select ${team!.id}, id from users where github_user_id = ${await seedUser(`member-${command}`)}`;
+      blocker = command === "delete" ? { team: { ...team } } : { teams: [{ ...team }] };
+    }
     const { lines, dependencies } = fixture(getSql());
-    expect(await runAccountCli(["delete", "--github-user-id", String(githubUserId), "--confirm"], dependencies)).toBe(1);
-    expect(JSON.parse(lines[0]!)).toEqual({
-      kind: "SPONSOR_BLOCKED",
-      githubUserId,
-      repositories: [{ ownerName: "octocat/hello-world", provider: "github", instanceUrl: null }],
-    });
-    expect((await userRow(githubUserId)).github_login).toBe("blocked-sponsor");
+    const target = command === "delete" ? ["--github-user-id", String(githubUserId)] : ["--provider", "github", "--forge-id", String(githubUserId)];
+    expect(await runAccountCli([command, ...target, "--confirm"], dependencies)).toBe(1);
+    expect(lines.map((line) => JSON.parse(line))).toEqual([{ kind, ...blocker,
+      ...command === "delete" ? { githubUserId } : { provider: "github", instanceUrl: "https://github.com", forgeId: githubUserId } }]);
+    expect(await userRow(githubUserId)).toMatchObject({ github_login: login, deleted_at: null });
   });
 
   it("runs the documented commands in document order against a seeded account", async () => {
@@ -359,8 +354,7 @@ describe("account CLI with PostgreSQL", () => {
       // their numeric forge id — for provider github that is the account's
       // own numeric id — and run after the account deletion, which the
       // pseudonymised row survives.
-      expect(statuses, "The documented commands must export (0), dry-run (3), delete (0) in both grammars")
-        .toEqual([0, 3, 0, 0, 3, 0]);
+      expect(statuses, "The documented commands must export (0), dry-run (3), delete (0) in both grammars").toEqual([0, 3, 0, 0, 3, 0]);
       const exported = JSON.parse(results[0]!.stdout);
       expect(exported.account.githubUserId).toBe(githubUserId);
       const forgeExport = JSON.parse(results[3]!.stdout);

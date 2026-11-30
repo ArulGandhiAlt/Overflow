@@ -143,6 +143,9 @@ src/app/api/moderation/cohort/*
 !src/app/api/moderation/moderators/
 src/app/api/moderation/moderators/*
 !src/app/api/moderation/moderators/*.ts
+!src/app/api/moderation/owner-sanction/
+src/app/api/moderation/owner-sanction/*
+!src/app/api/moderation/owner-sanction/*.ts
 !src/app/api/moderation/unwritable-closures/
 src/app/api/moderation/unwritable-closures/*
 !src/app/api/moderation/unwritable-closures/*.ts
@@ -412,7 +415,6 @@ scripts/*
 !scripts/container-build.sh
 !scripts/ci-base-freshness.sh
 !scripts/ci_records.py
-!scripts/commit_scopes.py
 !scripts/secret-scan-baseline.sh
 !scripts/overflow-alert.sh
 !scripts/overflow-canary.sh

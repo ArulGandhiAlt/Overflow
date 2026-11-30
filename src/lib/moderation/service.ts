@@ -19,6 +19,7 @@ import type {
   RecalibrationPreviewFailure,
 } from "@/lib/moderation/credit-adjustment-store";
 import type { EnforcementState, UserRole } from "@/lib/db/types";
+import { citedRecordSchema, type CitedRecord } from "@/lib/moderation/cited-records";
 import { normalizeRecalibrationPlan } from "@/lib/moderation/transitions";
 import type { RouteCredentialReference } from "@/lib/security/route-credential";
 
@@ -52,7 +53,9 @@ export type AccountAudit = {
   priorState: EnforcementState;
   targetState: EnforcementState;
   confirmedPatternCount: number;
-  cohort: CalibrationCohortSnapshot;
+  /** Null for an audit opened on cited records, which carries them instead. */
+  cohort: CalibrationCohortSnapshot | null;
+  citedRecords: readonly CitedRecord[] | null;
 };
 
 export type RecalibrationClosure = {
@@ -80,12 +83,41 @@ export type BanReversal = {
   reactivatedRepositories: readonly string[];
 };
 
+/** A team member set to its owner's live sanction; the count is the member's own, untouched. */
+export type OwnerSanction = {
+  memberAccountId: string;
+  ownerAccountId: string;
+  ownerSanctionEventId: string;
+  priorState: EnforcementState;
+  targetState: EnforcementState;
+  confirmedPatternCount: number;
+};
+
+/** The moderator names the member and the owner's substantiated sanction event. */
+export type OwnerSanctionInput = {
+  memberAccountId: string;
+  ownerSanctionEventId: string;
+  reason: string;
+};
+
+export type OwnerSanctionStoreInput = OwnerSanctionInput & {
+  actorId: string;
+  credential: RouteCredentialReference | null;
+};
+
 export type OpenAccountAuditInput = {
   targetAccountId: string;
   repositoryId?: string;
   sampleStartedAt: string;
   sampleEndedAt: string;
   reason: string;
+};
+
+/** An audit on stated evidence: no sample window, so no sample-size floor. */
+export type OpenCitedAccountAuditInput = {
+  targetAccountId: string;
+  reason: string;
+  citedRecords: readonly CitedRecord[];
 };
 
 export type CalibrationCohortPreview = {
@@ -108,6 +140,14 @@ export type OpenAccountAuditStoreInput = {
    * event. Absent for a writer with no HTTP request behind it, which the store
    * records as NULL for both columns.
    */
+  credential: RouteCredentialReference | null;
+};
+
+export type OpenCitedAccountAuditStoreInput = {
+  actorId: string;
+  targetAccountId: string;
+  reason: string;
+  citedRecords: readonly CitedRecord[];
   credential: RouteCredentialReference | null;
 };
 
@@ -158,6 +198,7 @@ export type ModerationStore = {
     sampleEndedAt: string;
   }): Promise<LoadedCalibrationCohort | null>;
   openAccountAudit(input: OpenAccountAuditStoreInput): Promise<ModerationStoreResult<AccountAudit>>;
+  openCitedAccountAudit(input: OpenCitedAccountAuditStoreInput): Promise<ModerationStoreResult<AccountAudit>>;
   dismissAccountAudit(input: {
     actorId: string;
     auditId: string;
@@ -182,6 +223,7 @@ export type ModerationStore = {
     reason: string;
     credential: RouteCredentialReference | null;
   }): Promise<ModerationStoreResult<BanReversal>>;
+  applyOwnerSanction(input: OwnerSanctionStoreInput): Promise<ModerationStoreResult<OwnerSanction>>;
   listModerators(): Promise<ModeratorSummary[]>;
   setModeratorRole(input: {
     actorId: string;
@@ -252,12 +294,32 @@ export class AccountModerationService {
     );
   }
 
+  /**
+   * Opens an audit over a calibration sample, held to the sample-size floor, or
+   * on cited records, which need no sample and so reach an account that has
+   * never sponsored a repository.
+   */
   public async openAccountAudit(
     actor: ModerationActor,
-    input: OpenAccountAuditInput,
+    input: OpenAccountAuditInput | OpenCitedAccountAuditInput,
     credential: RouteCredentialReference | null,
   ): Promise<AccountAudit> {
     requireModerator(actor);
+    if ("citedRecords" in input) {
+      const citedRecords = citedRecordSchema.array().min(1).safeParse(input.citedRecords);
+      if (!citedRecords.success) {
+        throw new ModerationServiceError("INVALID_INPUT", "At least one well-formed cited record is required.");
+      }
+      return unwrapStoreResult(
+        await this.store.openCitedAccountAudit({
+          actorId: actor.id,
+          targetAccountId: normalizeIdentifier(input.targetAccountId, "Target account identifier"),
+          reason: normalizeReason(input.reason),
+          citedRecords: citedRecords.data,
+          credential,
+        }),
+      );
+    }
     const { reason, ...window } = normalizeOpenInput(input);
     const { loaded, comparison } = await this.compareCohort(window);
     if (
@@ -389,6 +451,28 @@ export class AccountModerationService {
         actorId: actor.id,
         targetAccountId: normalizeIdentifier(targetAccountId, "Target account identifier"),
         reason: normalizeReason(reason),
+        credential,
+      }),
+    );
+  }
+
+  /**
+   * Sets a member of a team the owner leads to the owner's current sanction, on
+   * the moderator's request naming the owner's substantiated sanction event.
+   * Nothing propagates without that request.
+   */
+  public async applyOwnerSanction(
+    actor: ModerationActor,
+    input: OwnerSanctionInput,
+    credential: RouteCredentialReference | null,
+  ): Promise<OwnerSanction> {
+    requireModerator(actor);
+    return unwrapStoreResult(
+      await this.store.applyOwnerSanction({
+        actorId: actor.id,
+        memberAccountId: normalizeIdentifier(input.memberAccountId, "Member account identifier"),
+        ownerSanctionEventId: normalizeIdentifier(input.ownerSanctionEventId, "Owner sanction event identifier"),
+        reason: normalizeReason(input.reason),
         credential,
       }),
     );

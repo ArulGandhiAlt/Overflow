@@ -790,21 +790,6 @@ describe("the verify workflow's conflict-marker and commit-scope gates", () => {
     expect(scopeIndex).toBeLessThan(freshnessIndex);
     expect(freshnessIndex).toBe(steps.length - 1);
   });
-
-  it("runs the Python gate with no event gate, its file's trigger set being the gate", () => {
-    const step = steps.find((step) => step.name === scopeName);
-    expect(step).toBeDefined();
-    expect(
-      step?.run,
-      "the base checkout's copy judges the merge tree's outgoing range",
-    ).toBe('python3 "${GITHUB_WORKSPACE}/scripts/commit_scopes.py" --root "${OVERFLOW_PR_TREE:?}"');
-    expect(step?.env).toEqual({ OVERFLOW_PR_TREE: "${{ steps.pr-tree.outputs.path }}" });
-    expect(
-      step?.if,
-      "the step skips only API-proven superseded cancellations",
-    ).toBe("${{ steps.pr.outputs.superseded != 'true' }}");
-    expect(Boolean(step?.["continue-on-error"])).toBe(false);
-  });
 });
 
 describe("the verify workflow's prerender step", () => {

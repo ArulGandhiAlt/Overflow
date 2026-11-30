@@ -163,10 +163,7 @@ async function seedDeletionCandidate(options: { forgeUserId?: number } = {}) {
 
 /** One table row as jsonb, by primary key. */
 async function rowJson(table: string, id: string): Promise<Record<string, unknown>> {
-  const [row] = await sql.unsafe<Record<string, unknown>[]>(
-    `select to_jsonb(t) as row from ${table} as t where t.id = $1`,
-    [id],
-  );
+  const [row] = await sql.unsafe<Record<string, unknown>[]>(`select to_jsonb(t) as row from ${table} as t where t.id = $1`, [id]);
   return row!.row as Record<string, unknown>;
 }
 
@@ -188,10 +185,7 @@ function collectKeys(value: unknown, into: string[] = []): string[] {
 }
 
 function sectionAt(document: AccountExport, path: string): unknown {
-  return path.split(".").reduce<unknown>(
-    (accumulator, key) => (accumulator as Record<string, unknown>)[key],
-    document,
-  );
+  return path.split(".").reduce<unknown>((accumulator, key) => (accumulator as Record<string, unknown>)[key], document);
 }
 
 describe("account deletion as pseudonymisation", () => {
@@ -298,10 +292,7 @@ describe("account deletion as pseudonymisation", () => {
     const outcome = await deleteAccount(sql, contributor.githubUserId, { confirm: true });
     expect(outcome.kind).toBe("DELETED");
 
-    const identities = await new PostgresFoldStore(sql).findForgeIdentitiesByForgeUserIds(
-      repository!.id,
-      [777],
-    );
+    const identities = await new PostgresFoldStore(sql).findForgeIdentitiesByForgeUserIds(repository!.id, [777]);
     expect(identities).toHaveLength(1);
     expect(identities[0]!.user.id).toBe(contributor.id);
     expect(identities[0]!.forgeUserId).toBe(777);
@@ -405,9 +396,7 @@ describe("account deletion as pseudonymisation", () => {
     const outcome = await deleteAccount(sql, sponsor.githubUserId, { confirm: true });
     expect(outcome.kind).toBe("SPONSOR_BLOCKED");
     if (outcome.kind === "SPONSOR_BLOCKED") {
-      expect(outcome.repositories).toEqual([
-        { ownerName: blockedSeed.ownerName, provider: "github", instanceUrl: null },
-      ]);
+      expect(outcome.repositories).toEqual([{ ownerName: blockedSeed.ownerName, provider: "github", instanceUrl: null }]);
     }
     // The refusal writes nothing to the sponsor's row or registration.
     expect(await usersRow(sponsor.id)).toEqual(sponsorBefore);
@@ -436,10 +425,7 @@ describe("account deletion as pseudonymisation", () => {
   });
 
   it("case 7: an unknown account is reported and left alone", async () => {
-    expect(await deleteAccount(sql, 9_876_543_210, { confirm: true })).toStrictEqual({
-      kind: "UNKNOWN_ACCOUNT",
-      githubUserId: 9_876_543_210,
-    });
+    expect(await deleteAccount(sql, 9_876_543_210, { confirm: true })).toStrictEqual({ kind: "UNKNOWN_ACCOUNT", githubUserId: 9_876_543_210 });
   });
 
   it("case 8: exports the account before and after deletion without any secret material", async () => {
@@ -466,9 +452,7 @@ describe("account deletion as pseudonymisation", () => {
     const [storedToken] = await sql<{ created_at: Date; expires_at: Date }[]>`
       select created_at, expires_at from api_tokens where user_id = ${contributor.id}
     `;
-    expect(new Date(exported.apiToken!.expiresAt).toISOString()).toEqual(
-      storedToken!.expires_at.toISOString(),
-    );
+    expect(new Date(exported.apiToken!.expiresAt).toISOString()).toEqual(storedToken!.expires_at.toISOString());
 
     expect(exported.forgeIdentities).toHaveLength(1);
     expect(exported.forgeIdentities[0]!.forgeUserId).toBe(777);
@@ -478,9 +462,7 @@ describe("account deletion as pseudonymisation", () => {
     expect(exported.settlements.asCreditor).toHaveLength(1);
     expect(exported.moderationEvents.asTarget).toHaveLength(1);
     expect(exported.authoredPullRequests).toHaveLength(1);
-    expect(Number(exported.authoredPullRequests[0]!.github_pull_request_id)).toBe(
-      Number(seed.contributorPullRequestGithubId),
-    );
+    expect(Number(exported.authoredPullRequests[0]!.github_pull_request_id)).toBe(Number(seed.contributorPullRequestGithubId));
 
     // No stored secret bytes anywhere, in either encoding. The forge token is
     // read back as stored: a fresh encryption has a fresh IV and could never match.
@@ -488,11 +470,7 @@ describe("account deletion as pseudonymisation", () => {
     const [storedForgeToken] = await sql<{ encrypted_token: Buffer }[]>`
       select encrypted_token from user_forge_identities where user_id = ${contributor.id}
     `;
-    const secretBytes = [
-      Buffer.from("github-oauth-token-bytes", "utf8"),
-      seed.apiTokenHash,
-      Buffer.from(storedForgeToken!.encrypted_token),
-    ];
+    const secretBytes = [Buffer.from("github-oauth-token-bytes", "utf8"), seed.apiTokenHash, Buffer.from(storedForgeToken!.encrypted_token)];
     for (const bytes of secretBytes) {
       expect(serialized).not.toContain(bytes.toString("utf8"));
       expect(serialized.toLowerCase()).not.toContain(bytes.toString("hex"));
@@ -734,9 +712,7 @@ describe("account deletion as pseudonymisation", () => {
       where c.contype = 'f' and c.confrelid = 'users'::regclass
       order by 1
     `).map((row) => row.pair).sort();
-    const declaredPairs = userForeignKeyExports
-      .map((entry) => `${entry.table}.${entry.column}`)
-      .sort();
+    const declaredPairs = userForeignKeyExports.map((entry) => `${entry.table}.${entry.column}`).sort();
     expect(declaredPairs).toEqual(catalogPairs);
     const [{ columns }] = await sql<{ columns: string[] }[]>`select array_agg(a.attname::text) as columns from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey) where i.indrelid = 'reconciliation_sweep_rounds'::regclass and i.indisprimary`;
     expect(userForeignKeyExports.find((entry) => entry.table === "reconciliation_sweep_rounds")).toMatchObject({ orderBy: columns });
@@ -754,9 +730,7 @@ describe("account deletion as pseudonymisation", () => {
       // An empty seed could only ever match an empty expectation, so each
       // section must hold at least the row this case planted.
       expect(expected.length, `section ${entry.path} is seeded`).toBeGreaterThan(0);
-      expect(sectionAt(exported, entry.path), `section ${entry.path}`).toEqual(
-        expected.map((row) => row.row),
-      );
+      expect(sectionAt(exported, entry.path), `section ${entry.path}`).toEqual(expected.map((row) => row.row));
     }
 
     // The explicit sections carry their seeded rows too, secrets as booleans.
@@ -765,8 +739,7 @@ describe("account deletion as pseudonymisation", () => {
     expect(exported.forgeIdentities).toHaveLength(1);
     expect(exported.forgeIdentities[0]!.hasStoredToken).toBe(true);
     expect(exported.apiToken).not.toBeNull();
-    const [workMail] = await sql<{ created_at: Date; confirm_expires_at: Date; confirmed_at: Date; last_notified_at: Date;
-      last_digest_at: Date }[]>`
+    const [workMail] = await sql<{ created_at: Date; confirm_expires_at: Date; confirmed_at: Date; last_notified_at: Date; last_digest_at: Date }[]>`
       select created_at, confirm_expires_at, confirmed_at, last_notified_at, last_digest_at
       from contributor_work_mail_subscriptions where user_id = ${exporter.id}
     `;
