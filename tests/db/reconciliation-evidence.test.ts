@@ -92,7 +92,7 @@ describe("durable reconciliation evidence", () => {
     const restarted = new PostgresFoldStore(sql);
     const cached = await restarted.getReconciliationEvidence(repositoryId);
     expect(cached).toEqual({
-      version: 1, formatVersion: RECONCILIATION_EVIDENCE_FORMAT, checkpoint: first, lastFullPassAt: first, lastOpenListingAt: first, omittedOversizedFacts: 0,
+      version: 1, formatVersion: RECONCILIATION_EVIDENCE_FORMAT, checkpoint: first, lastFullPassAt: first, lastOpenListingAt: first, omittedOversizedFacts: 0, closureRecheckCursor: null,
       issues: [{ ...rawIssue(), body: undefined }], pullRequests: [{ id: 201, reviews: [], rawDiff: "retained diff" }],
     });
     expect(cached!.issues[0]).not.toHaveProperty("body");
@@ -171,10 +171,7 @@ describe("durable reconciliation evidence", () => {
     expect(await sql`select omitted_oversized_facts from repository_reconciliation_evidence where repository_id = ${repositoryId}`)
       .toEqual([{ omitted_oversized_facts: 1 }]);
     expect(await sql`select kind, subject_key from repository_reconciliation_evidence_facts where repository_id = ${repositoryId} order by kind, subject_key`)
-      .toEqual([
-        { kind: "issue", subject_key: "101" },
-        { kind: "pull_request", subject_key: "201" },
-      ]);
+      .toEqual([{ kind: "issue", subject_key: "101" }, { kind: "pull_request", subject_key: "201" }]);
     const cached = await store.getReconciliationEvidence(repositoryId);
     expect(cached?.issues.map(({ id }) => id)).toEqual([101]);
     expect(cached?.pullRequests.map(({ id }) => id)).toEqual([201]);
@@ -212,7 +209,7 @@ describe("durable reconciliation evidence", () => {
     });
     const document = await readReconciliationEvidence(countingSql, repositoryId);
     expect(document).toEqual({
-      version: 1, formatVersion: RECONCILIATION_EVIDENCE_FORMAT, checkpoint: first, lastFullPassAt: first, lastOpenListingAt: first, omittedOversizedFacts: 0,
+      version: 1, formatVersion: RECONCILIATION_EVIDENCE_FORMAT, checkpoint: first, lastFullPassAt: first, lastOpenListingAt: first, omittedOversizedFacts: 0, closureRecheckCursor: null,
       issues: [{ ...rawIssue(), body: undefined }], pullRequests: [{ id: 201, reviews: [], rawDiff: "retained diff" }],
     });
     expect(statements).toBe(1);

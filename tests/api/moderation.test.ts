@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, type Mock } from "vitest";
 import {
   expectNoDependencyCall,
+  foreignOrigin,
   guardedRequests,
   requestHost,
   unusedDependencies,
@@ -39,6 +40,7 @@ import {
 import { createModerationAdjustmentPostHandler } from "@/app/api/moderation/recalibration/adjustment/route";
 import { createModerationReversalPostHandler } from "@/app/api/moderation/adjustments/reversal/route";
 import { createModerationReversalPatchHandler } from "@/app/api/moderation/reversal/route";
+import { createModerationOwnerSanctionPatchHandler } from "@/app/api/moderation/owner-sanction/route";
 import { type RecalibrationCreditStore } from "@/lib/moderation/credit-adjustment-store";
 import { MAX_REASON_LENGTH } from "@/lib/validation/reason";
 import { hashApiToken } from "@/lib/security/api-token";
@@ -50,6 +52,7 @@ import {
   type CalibrationCohortPreview,
   type ModerationStore,
   type ModeratorRoleChange,
+  type OwnerSanction,
   type RecalibrationClosure,
   type RecalibrationCreditPreview,
 } from "@/lib/moderation/service";
@@ -76,12 +79,9 @@ describe("account moderation API", () => {
 
     const response = await handler(jsonRequest(openPayload()));
 
-    expect(response.status).toBe(403);
     expect(getCurrentRole).toHaveBeenCalledWith(moderatorSession.user.id);
     expect(createService).not.toHaveBeenCalled();
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "FORBIDDEN", message: "Moderator authorization is required." },
-    });
+    await expectRejection(response, 403, "FORBIDDEN", "Moderator authorization is required.");
   });
 
   it("returns a structured 401 before parsing an unauthenticated audit request", async () => {
@@ -94,10 +94,7 @@ describe("account moderation API", () => {
 
     const response = await handler(jsonRequest({ correctedCredits: 99 }));
 
-    expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "UNAUTHENTICATED", message: "Sign in is required." },
-    });
+    await expectRejection(response, 401, "UNAUTHENTICATED", "Sign in is required.");
   });
 
   it("returns a structured 403 for a non-moderator", async () => {
@@ -110,10 +107,7 @@ describe("account moderation API", () => {
 
     const response = await handler(jsonRequest(openPayload()));
 
-    expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "FORBIDDEN", message: "Moderator authorization is required." },
-    });
+    await expectRejection(response, 403, "FORBIDDEN", "Moderator authorization is required.");
   });
 
   it("returns a structured 422 for an invalid payload instead of accepting settlement corrections", async () => {
@@ -126,10 +120,55 @@ describe("account moderation API", () => {
 
     const response = await handler(jsonRequest({ ...openPayload(), correctedCredits: 99 }));
 
-    expect(response.status).toBe(422);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "INVALID_REQUEST", message: "Invalid moderation request." },
+    await expectRejection(response, 422, "INVALID_REQUEST", "Invalid moderation request.");
+  });
+
+  it("opens an audit on cited records and hands the service exactly the cited body", async () => {
+    const open = vi.fn().mockResolvedValue(auditFixture());
+    const handler = createModerationPostHandler({
+      getSession: async () => moderatorSession,
+      findAccountByTokenHash: async () => null,
+      getCurrentRole: async () => "MODERATOR",
+      createService: async () => serviceHarness({ open }),
     });
+
+    const response = await handler(jsonRequest(citedPayload()));
+
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toEqual({ audit: auditFixture() });
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      { id: moderatorSession.user.id, role: "MODERATOR" },
+      citedPayload(),
+      { kind: "session" },
+    );
+  });
+
+  it.each([
+    ["a sample window beside the cited records", { sampleStartedAt: "2026-01-01T00:00:00.000Z", sampleEndedAt: "2026-02-01T00:00:00.000Z" }],
+    ["a repository scope beside the cited records", { repositoryId: repositoryScopeId }],
+    ["neither cited records nor a sample window", { citedRecords: undefined }],
+    ["an empty record list", { citedRecords: [] }],
+    ["a record of an unknown kind", { citedRecords: [{ kind: "comment", id: auditId }] }],
+    ["a record whose id is not a uuid", { citedRecords: [{ kind: "pull_request", id: "pull-1" }] }],
+    ["a record with a field its kind does not take", { citedRecords: [{ kind: "pull_request", id: auditId, commentId: "4021" }] }],
+    ["an issue comment without its comment id", { citedRecords: [{ kind: "issue_comment", id: auditId }] }],
+    ["a comment id with a leading zero", { citedRecords: [{ kind: "issue_comment", id: auditId, commentId: "0421" }] }],
+    ["a comment id of 20 digits", { citedRecords: [{ kind: "issue_comment", id: auditId, commentId: "12345678901234567890" }] }],
+    ["a comment id that is not all digits", { citedRecords: [{ kind: "issue_comment", id: auditId, commentId: "42a1" }] }],
+    ["a comment id that is a number", { citedRecords: [{ kind: "issue_comment", id: auditId, commentId: 4021 }] }],
+  ] as const)("refuses a cited open carrying %s before calling the service", async (_label, overrides) => {
+    const open = vi.fn();
+    const handler = createModerationPostHandler({
+      getSession: async () => moderatorSession,
+      findAccountByTokenHash: async () => null,
+      getCurrentRole: async () => "MODERATOR",
+      createService: async () => serviceHarness({ open }),
+    });
+
+    const response = await handler(jsonRequest({ ...citedPayload(), ...overrides }));
+
+    await expectRejection(response, 422, "INVALID_REQUEST", "Invalid moderation request.");
+    expect(open).not.toHaveBeenCalled();
   });
 
   // The payload schema takes both bounds as bare strings, so an offset-less bound is a
@@ -147,10 +186,7 @@ describe("account moderation API", () => {
 
     const response = await handler(jsonRequest({ ...openPayload(), sampleStartedAt: "2026-01-01T00:00" }));
 
-    expect(response.status).toBe(422);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "INVALID_INPUT", message: "Unable to process moderation request." },
-    });
+    await expectRejection(response, 422, "INVALID_INPUT", "Unable to process moderation request.");
     expect(loadCalibrationCohort).not.toHaveBeenCalled();
   });
 
@@ -173,34 +209,7 @@ describe("account moderation API", () => {
 
     const response = await handler(jsonRequest(openPayload()));
 
-    expect(response.status).toBe(status);
-    await expect(response.json()).resolves.toEqual({
-      error: { code, message: "Unable to process moderation request." },
-    });
-  });
-
-  it("returns a sanitized 500 without database or upstream details", async () => {
-    const handler = createModerationPostHandler({
-      getSession: async () => moderatorSession,
-      findAccountByTokenHash: async () => null,
-      getCurrentRole: async () => "MODERATOR",
-      createService: async () =>
-        serviceHarness({
-          open: async () => {
-            throw new Error("postgresql://moderator:password@db.example/overflow");
-          },
-        }),
-    });
-
-    const response = await handler(jsonRequest(openPayload()));
-    const body = await response.json();
-
-    expect(response.status).toBe(500);
-    expect(body).toEqual({
-      error: { code: "INTERNAL_ERROR", message: "Unable to process moderation request." },
-    });
-    expect(JSON.stringify(body)).not.toContain("postgresql");
-    expect(JSON.stringify(body)).not.toContain("password");
+    await expectRejection(response, status, code, "Unable to process moderation request.");
   });
 
   it("allows only dismissal or substantiation for a specific audit id", async () => {
@@ -226,10 +235,7 @@ describe("account moderation API", () => {
       jsonRequest({ action: "dismiss", reason: "No session may decide an audit." }, "PATCH"),
       { params: Promise.resolve({ id: auditId }) },
     );
-    expect(unauthenticated.status).toBe(401);
-    await expect(unauthenticated.json()).resolves.toEqual({
-      error: { code: "UNAUTHENTICATED", message: "Sign in is required." },
-    });
+    await expectRejection(unauthenticated, 401, "UNAUTHENTICATED", "Sign in is required.");
 
     productionAuth.mockResolvedValueOnce(memberSession);
     productionRole.mockResolvedValueOnce("MEMBER");
@@ -237,10 +243,7 @@ describe("account moderation API", () => {
       jsonRequest({ action: "dismiss", reason: "A member cannot decide an audit." }, "PATCH"),
       { params: Promise.resolve({ id: auditId }) },
     );
-    expect(memberResponse.status).toBe(403);
-    await expect(memberResponse.json()).resolves.toEqual({
-      error: { code: "FORBIDDEN", message: "Moderator authorization is required." },
-    });
+    await expectRejection(memberResponse, 403, "FORBIDDEN", "Moderator authorization is required.");
   });
 
   it("requires a plan and moderator session before closing recalibration", async () => {
@@ -300,53 +303,6 @@ describe("ban reversal API", () => {
     );
   });
 
-  it("returns a structured 401 before parsing an unauthenticated reversal request", async () => {
-    const createService = vi.fn(async () => serviceHarness());
-    const handler = createModerationReversalPatchHandler({
-      getSession: async () => null,
-      findAccountByTokenHash: async () => null,
-      getCurrentRole: async () => "MODERATOR",
-      createService,
-    });
-
-    const response = await handler(jsonRequest({ targetAccountId, reason: "The pattern does not hold." }, "PATCH"));
-
-    expect(response.status).toBe(401);
-    expect(createService).not.toHaveBeenCalled();
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "UNAUTHENTICATED", message: "Sign in is required." },
-    });
-  });
-
-  it("returns a structured 403 for a non-moderator", async () => {
-    const createService = vi.fn(async () => serviceHarness());
-    const handler = createModerationReversalPatchHandler({
-      getSession: async () => memberSession,
-      findAccountByTokenHash: async () => null,
-      getCurrentRole: async () => "MEMBER",
-      createService,
-    });
-
-    const response = await handler(jsonRequest({ targetAccountId, reason: "The pattern does not hold." }, "PATCH"));
-
-    expect(response.status).toBe(403);
-    expect(createService).not.toHaveBeenCalled();
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "FORBIDDEN", message: "Moderator authorization is required." },
-    });
-  });
-
-  it("refuses a foreign-origin reversal before any session or database work", async () => {
-    const dependencies = unusedDependencies();
-
-    const response = await createModerationReversalPatchHandler(dependencies)(
-      foreignTextRequest({ targetAccountId, reason: "The pattern does not hold." }, "PATCH"),
-    );
-
-    await expectRejection(response, ...foreignOriginRejection);
-    expectNoDependencyCall(dependencies);
-  });
-
   it.each([
     ["no target account", { targetAccountId: undefined }],
     ["a target account that is not a uuid", { targetAccountId: "target-account" }],
@@ -366,10 +322,7 @@ describe("ban reversal API", () => {
       jsonRequest({ targetAccountId, reason: "The pattern does not hold.", ...overrides }, "PATCH"),
     );
 
-    expect(response.status).toBe(422);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "INVALID_REQUEST", message: "Invalid moderation request." },
-    });
+    await expectRejection(response, 422, "INVALID_REQUEST", "Invalid moderation request.");
     expect(reverseBan).not.toHaveBeenCalled();
   });
 
@@ -393,36 +346,49 @@ describe("ban reversal API", () => {
       jsonRequest({ targetAccountId, reason: "The pattern does not hold." }, "PATCH"),
     );
 
-    expect(response.status).toBe(status);
-    await expect(response.json()).resolves.toEqual({
-      error: { code, message: "Unable to process moderation request." },
-    });
+    await expectRejection(response, status, code, "Unable to process moderation request.");
   });
 
-  it("returns a sanitized 500 without database or upstream details", async () => {
-    const handler = createModerationReversalPatchHandler({
-      getSession: async () => moderatorSession,
-      findAccountByTokenHash: async () => null,
-      getCurrentRole: async () => "MODERATOR",
-      createService: async () =>
-        serviceHarness({
-          reverse: async () => {
-            throw new Error("postgresql://moderator:password@db.example/overflow");
-          },
-        }),
-    });
+});
 
-    const response = await handler(
-      jsonRequest({ targetAccountId, reason: "The pattern does not hold." }, "PATCH"),
+describe("owner sanction API", () => {
+  const ownerSanctionHandler = (ownerSanction: AccountModerationService["applyOwnerSanction"]) => createModerationOwnerSanctionPatchHandler({
+    getSession: async () => moderatorSession, findAccountByTokenHash: async () => null, getCurrentRole: async () => "MODERATOR",
+    createService: async () => serviceHarness({ ownerSanction }),
+  });
+
+  it("sets the named member to its owner's sanction and answers the recorded move", async () => {
+    const applyOwnerSanction = vi.fn(async () => ownerSanctionFixture());
+
+    const response = await ownerSanctionHandler(applyOwnerSanction)(jsonRequest(ownerSanctionPayload(), "PATCH"));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ sanction: ownerSanctionFixture() });
+    expect(applyOwnerSanction).toHaveBeenCalledExactlyOnceWith(
+      { id: moderatorSession.user.id, role: "MODERATOR" }, ownerSanctionPayload(), { kind: "session" },
     );
-    const body = await response.json();
+  });
 
-    expect(response.status).toBe(500);
-    expect(body).toEqual({
-      error: { code: "INTERNAL_ERROR", message: "Unable to process moderation request." },
-    });
-    expect(JSON.stringify(body)).not.toContain("postgresql");
-    expect(JSON.stringify(body)).not.toContain("password");
+  it.each([
+    ["a member id that is not a uuid", () => jsonRequest({ ...ownerSanctionPayload(), memberAccountId: "member-account" }, "PATCH")],
+    ["no owner sanction event", () => jsonRequest({ ...ownerSanctionPayload(), ownerSanctionEventId: undefined }, "PATCH")],
+    ["cited records beside the event", () => jsonRequest({ ...ownerSanctionPayload(), citedRecords: [{ kind: "settlement", id: auditId }] }, "PATCH")],
+    ["a body that is not JSON", () => new Request(jsonRequest(ownerSanctionPayload(), "PATCH"), { body: "{" })],
+  ] as const)("refuses an owner sanction with %s before calling the service", async (_label, request) => {
+    const applyOwnerSanction = vi.fn(async () => ownerSanctionFixture());
+
+    const response = await ownerSanctionHandler(applyOwnerSanction)(request());
+
+    await expectRejection(response, 422, "INVALID_REQUEST", "Invalid moderation request.");
+    expect(applyOwnerSanction).not.toHaveBeenCalled();
+  });
+
+  it("maps a refused owner sanction to a structured 409", async () => {
+    const response = await ownerSanctionHandler(async () => {
+      throw new ModerationServiceError("CONFLICT", "internal detail must not change the route contract");
+    })(jsonRequest(ownerSanctionPayload(), "PATCH"));
+
+    await expectRejection(response, 409, "CONFLICT", "Unable to process moderation request.");
   });
 });
 
@@ -508,12 +474,9 @@ describe("calibration cohort preview API", () => {
 
     const response = await handler(cohortRequest(cohortQuery()));
 
-    expect(response.status).toBe(403);
     expect(getCurrentRole).toHaveBeenCalledWith(moderatorSession.user.id);
     expect(createService).not.toHaveBeenCalled();
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "FORBIDDEN", message: "Moderator authorization is required." },
-    });
+    await expectRejection(response, 403, "FORBIDDEN", "Moderator authorization is required.");
   });
 
   it("returns a structured 401 for an unauthenticated cohort read", async () => {
@@ -527,11 +490,8 @@ describe("calibration cohort preview API", () => {
 
     const response = await handler(cohortRequest(cohortQuery()));
 
-    expect(response.status).toBe(401);
     expect(createService).not.toHaveBeenCalled();
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "UNAUTHENTICATED", message: "Sign in is required." },
-    });
+    await expectRejection(response, 401, "UNAUTHENTICATED", "Sign in is required.");
   });
 
   it.each([
@@ -552,10 +512,7 @@ describe("calibration cohort preview API", () => {
 
     const response = await handler(cohortRequest({ ...cohortQuery(), ...overrides }));
 
-    expect(response.status).toBe(422);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "INVALID_REQUEST", message: "Invalid moderation request." },
-    });
+    await expectRejection(response, 422, "INVALID_REQUEST", "Invalid moderation request.");
     expect(previewCalibrationCohort).not.toHaveBeenCalled();
   });
 
@@ -577,10 +534,7 @@ describe("calibration cohort preview API", () => {
 
     const response = await handler(new Request(url));
 
-    expect(response.status).toBe(422);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "INVALID_REQUEST", message: "Invalid moderation request." },
-    });
+    await expectRejection(response, 422, "INVALID_REQUEST", "Invalid moderation request.");
     expect(previewCalibrationCohort).not.toHaveBeenCalled();
   });
 
@@ -598,10 +552,7 @@ describe("calibration cohort preview API", () => {
 
     const response = await handler(cohortRequest({ ...cohortQuery(), sampleStartedAt: "2026-01-01T00:00" }));
 
-    expect(response.status).toBe(422);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "INVALID_INPUT", message: "Unable to process moderation request." },
-    });
+    await expectRejection(response, 422, "INVALID_INPUT", "Unable to process moderation request.");
     expect(loadCalibrationCohort).not.toHaveBeenCalled();
   });
 
@@ -623,50 +574,18 @@ describe("calibration cohort preview API", () => {
 
     const response = await handler(cohortRequest(cohortQuery()));
 
-    expect(response.status).toBe(status);
-    await expect(response.json()).resolves.toEqual({
-      error: { code, message: "Unable to process moderation request." },
-    });
-  });
-
-  it("returns a sanitized 500 without database or upstream details", async () => {
-    const handler = createModerationCohortGetHandler({
-      getSession: async () => moderatorSession,
-      findAccountByTokenHash: async () => null,
-      getCurrentRole: async () => "MODERATOR",
-      createService: async () =>
-        serviceHarness({
-          preview: async () => {
-            throw new Error("postgresql://moderator:password@db.example/overflow");
-          },
-        }),
-    });
-
-    const response = await handler(cohortRequest(cohortQuery()));
-    const body = await response.json();
-
-    expect(response.status).toBe(500);
-    expect(body).toEqual({
-      error: { code: "INTERNAL_ERROR", message: "Unable to process moderation request." },
-    });
-    expect(JSON.stringify(body)).not.toContain("password");
+    await expectRejection(response, status, code, "Unable to process moderation request.");
   });
 
   it("uses the real production cohort resolver for direct 401 and 403 responses", async () => {
     productionAuth.mockResolvedValueOnce(null);
     const unauthenticated = await productionCohortGet(cohortRequest(cohortQuery()));
-    expect(unauthenticated.status).toBe(401);
-    await expect(unauthenticated.json()).resolves.toEqual({
-      error: { code: "UNAUTHENTICATED", message: "Sign in is required." },
-    });
+    await expectRejection(unauthenticated, 401, "UNAUTHENTICATED", "Sign in is required.");
 
     productionAuth.mockResolvedValueOnce(memberSession);
     productionRole.mockResolvedValueOnce("MEMBER");
     const memberResponse = await productionCohortGet(cohortRequest(cohortQuery()));
-    expect(memberResponse.status).toBe(403);
-    await expect(memberResponse.json()).resolves.toEqual({
-      error: { code: "FORBIDDEN", message: "Moderator authorization is required." },
-    });
+    await expectRejection(memberResponse, 403, "FORBIDDEN", "Moderator authorization is required.");
   });
 });
 
@@ -694,42 +613,6 @@ describe("recalibration credit preview API", () => {
     );
   });
 
-  it("returns a structured 401 for an unauthenticated preview read", async () => {
-    const createService = vi.fn(async () => creditServiceHarness());
-    const handler = createModerationRecalibrationGetHandler({
-      getSession: async () => null,
-      findAccountByTokenHash: async () => null,
-      getCurrentRole: async () => "MODERATOR",
-      createService,
-    });
-
-    const response = await handler(recalibrationRequest(recalibrationQuery()));
-
-    expect(response.status).toBe(401);
-    expect(createService).not.toHaveBeenCalled();
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "UNAUTHENTICATED", message: "Sign in is required." },
-    });
-  });
-
-  it("returns a structured 403 for a non-moderator", async () => {
-    const createService = vi.fn(async () => creditServiceHarness());
-    const handler = createModerationRecalibrationGetHandler({
-      getSession: async () => memberSession,
-      findAccountByTokenHash: async () => null,
-      getCurrentRole: async () => "MEMBER",
-      createService,
-    });
-
-    const response = await handler(recalibrationRequest(recalibrationQuery()));
-
-    expect(response.status).toBe(403);
-    expect(createService).not.toHaveBeenCalled();
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "FORBIDDEN", message: "Moderator authorization is required." },
-    });
-  });
-
   it.each([
     ["no target account", { targetAccountId: undefined }],
     ["a target account that is not a uuid", { targetAccountId: "target-account" }],
@@ -745,10 +628,7 @@ describe("recalibration credit preview API", () => {
 
     const response = await handler(recalibrationRequest({ ...recalibrationQuery(), ...overrides }));
 
-    expect(response.status).toBe(422);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "INVALID_REQUEST", message: "Invalid moderation request." },
-    });
+    await expectRejection(response, 422, "INVALID_REQUEST", "Invalid moderation request.");
     expect(previewRecalibration).not.toHaveBeenCalled();
   });
 
@@ -765,10 +645,7 @@ describe("recalibration credit preview API", () => {
 
     const response = await handler(new Request(url));
 
-    expect(response.status).toBe(422);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "INVALID_REQUEST", message: "Invalid moderation request." },
-    });
+    await expectRejection(response, 422, "INVALID_REQUEST", "Invalid moderation request.");
     expect(previewRecalibration).not.toHaveBeenCalled();
   });
 
@@ -790,10 +667,7 @@ describe("recalibration credit preview API", () => {
 
     const response = await handler(recalibrationRequest(recalibrationQuery()));
 
-    expect(response.status).toBe(status);
-    await expect(response.json()).resolves.toEqual({
-      error: { code, message: "Unable to process moderation request." },
-    });
+    await expectRejection(response, status, code, "Unable to process moderation request.");
   });
 });
 
@@ -820,64 +694,6 @@ describe("recalibration adjustment apply API", () => {
     );
   });
 
-  it("returns a structured 401 for an unauthenticated apply request", async () => {
-    const createService = vi.fn(async () => creditServiceHarness());
-    const handler = createModerationAdjustmentPostHandler({
-      getSession: async () => null,
-      findAccountByTokenHash: async () => null,
-      getCurrentRole: async () => "MODERATOR",
-      createService,
-    });
-
-    const response = await handler(jsonRequest(adjustmentPayload()));
-
-    expect(response.status).toBe(401);
-    expect(createService).not.toHaveBeenCalled();
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "UNAUTHENTICATED", message: "Sign in is required." },
-    });
-  });
-
-  it("returns a structured 403 for a non-moderator", async () => {
-    const createService = vi.fn(async () => creditServiceHarness());
-    const handler = createModerationAdjustmentPostHandler({
-      getSession: async () => memberSession,
-      findAccountByTokenHash: async () => null,
-      getCurrentRole: async () => "MEMBER",
-      createService,
-    });
-
-    const response = await handler(jsonRequest(adjustmentPayload()));
-
-    expect(response.status).toBe(403);
-    expect(createService).not.toHaveBeenCalled();
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "FORBIDDEN", message: "Moderator authorization is required." },
-    });
-  });
-
-  it("refuses a foreign-origin apply before any session or database work", async () => {
-    const dependencies = unusedDependencies();
-
-    const response = await createModerationAdjustmentPostHandler(dependencies)(
-      foreignTextRequest(adjustmentPayload()),
-    );
-
-    await expectRejection(response, ...foreignOriginRejection);
-    expectNoDependencyCall(dependencies);
-  });
-
-  it("refuses a trusted-origin apply that is not JSON", async () => {
-    const dependencies = unusedDependencies();
-
-    const response = await createModerationAdjustmentPostHandler(dependencies)(
-      trustedTextRequest(adjustmentPayload()),
-    );
-
-    await expectRejection(response, ...unsupportedMediaTypeRejection);
-    expectNoDependencyCall(dependencies);
-  });
-
   it.each([
     ["no target account", { targetAccountId: undefined }],
     ["a target account that is not a uuid", { targetAccountId: "target-account" }],
@@ -894,10 +710,7 @@ describe("recalibration adjustment apply API", () => {
 
     const response = await handler(jsonRequest({ ...adjustmentPayload(), ...overrides }));
 
-    expect(response.status).toBe(422);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "INVALID_REQUEST", message: "Invalid moderation request." },
-    });
+    await expectRejection(response, 422, "INVALID_REQUEST", "Invalid moderation request.");
     expect(applyRecalibrationCreditAdjustment).not.toHaveBeenCalled();
   });
 
@@ -920,34 +733,7 @@ describe("recalibration adjustment apply API", () => {
 
     const response = await handler(jsonRequest(adjustmentPayload()));
 
-    expect(response.status).toBe(status);
-    await expect(response.json()).resolves.toEqual({
-      error: { code, message: "Unable to process moderation request." },
-    });
-  });
-
-  it("returns a sanitized 500 without database or upstream details", async () => {
-    const handler = createModerationAdjustmentPostHandler({
-      getSession: async () => moderatorSession,
-      findAccountByTokenHash: async () => null,
-      getCurrentRole: async () => "MODERATOR",
-      createService: async () =>
-        creditServiceHarness({
-          apply: async () => {
-            throw new Error("postgresql://moderator:password@db.example/overflow");
-          },
-        }),
-    });
-
-    const response = await handler(jsonRequest(adjustmentPayload()));
-    const body = await response.json();
-
-    expect(response.status).toBe(500);
-    expect(body).toEqual({
-      error: { code: "INTERNAL_ERROR", message: "Unable to process moderation request." },
-    });
-    expect(JSON.stringify(body)).not.toContain("postgresql");
-    expect(JSON.stringify(body)).not.toContain("password");
+    await expectRejection(response, status, code, "Unable to process moderation request.");
   });
 
   // The route schema takes any string so the service's own normalization stays the
@@ -966,10 +752,7 @@ describe("recalibration adjustment apply API", () => {
 
     const response = await handler(jsonRequest({ ...adjustmentPayload(), reason: "   " }));
 
-    expect(response.status).toBe(422);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "INVALID_INPUT", message: "Unable to process moderation request." },
-    });
+    await expectRejection(response, 422, "INVALID_INPUT", "Unable to process moderation request.");
     expect(creditStore.applyRecalibrationCreditAdjustment).not.toHaveBeenCalled();
   });
 });
@@ -997,64 +780,6 @@ describe("recalibration adjustment reversal API", () => {
     );
   });
 
-  it("returns a structured 401 for an unauthenticated reversal request", async () => {
-    const createService = vi.fn(async () => creditServiceHarness());
-    const handler = createModerationReversalPostHandler({
-      getSession: async () => null,
-      findAccountByTokenHash: async () => null,
-      getCurrentRole: async () => "MODERATOR",
-      createService,
-    });
-
-    const response = await handler(jsonRequest(reversalPayload()));
-
-    expect(response.status).toBe(401);
-    expect(createService).not.toHaveBeenCalled();
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "UNAUTHENTICATED", message: "Sign in is required." },
-    });
-  });
-
-  it("returns a structured 403 for a non-moderator", async () => {
-    const createService = vi.fn(async () => creditServiceHarness());
-    const handler = createModerationReversalPostHandler({
-      getSession: async () => memberSession,
-      findAccountByTokenHash: async () => null,
-      getCurrentRole: async () => "MEMBER",
-      createService,
-    });
-
-    const response = await handler(jsonRequest(reversalPayload()));
-
-    expect(response.status).toBe(403);
-    expect(createService).not.toHaveBeenCalled();
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "FORBIDDEN", message: "Moderator authorization is required." },
-    });
-  });
-
-  it("refuses a foreign-origin reversal before any session or database work", async () => {
-    const dependencies = unusedDependencies();
-
-    const response = await createModerationReversalPostHandler(dependencies)(
-      foreignTextRequest(reversalPayload()),
-    );
-
-    await expectRejection(response, ...foreignOriginRejection);
-    expectNoDependencyCall(dependencies);
-  });
-
-  it("refuses a trusted-origin reversal that is not JSON", async () => {
-    const dependencies = unusedDependencies();
-
-    const response = await createModerationReversalPostHandler(dependencies)(
-      trustedTextRequest(reversalPayload()),
-    );
-
-    await expectRejection(response, ...unsupportedMediaTypeRejection);
-    expectNoDependencyCall(dependencies);
-  });
-
   it.each([
     ["no adjustment id", { adjustmentId: undefined }],
     ["an adjustment id that is not a uuid", { adjustmentId: "adjustment-1" }],
@@ -1071,10 +796,7 @@ describe("recalibration adjustment reversal API", () => {
 
     const response = await handler(jsonRequest({ ...reversalPayload(), ...overrides }));
 
-    expect(response.status).toBe(422);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "INVALID_REQUEST", message: "Invalid moderation request." },
-    });
+    await expectRejection(response, 422, "INVALID_REQUEST", "Invalid moderation request.");
     expect(reverseModerationCreditAdjustment).not.toHaveBeenCalled();
   });
 
@@ -1097,10 +819,7 @@ describe("recalibration adjustment reversal API", () => {
 
     const response = await handler(jsonRequest(reversalPayload()));
 
-    expect(response.status).toBe(status);
-    await expect(response.json()).resolves.toEqual({
-      error: { code, message: "Unable to process moderation request." },
-    });
+    await expectRejection(response, status, code, "Unable to process moderation request.");
   });
 });
 
@@ -1126,177 +845,43 @@ describe("reason length caps", () => {
     };
   }
 
-  it("accepts an open-audit reason of exactly the cap", async () => {
-    const open = vi.fn().mockResolvedValue(auditFixture());
-    const handler = createModerationPostHandler(moderatorDependencies(serviceHarness({ open })));
+  // Each route under its cap: send drives the handler with the service method stubbed by
+  // `spy`, and args are the arguments between the actor and the credential it must receive.
+  const capCases: ReadonlyArray<{
+    what: string; status: number; result: () => unknown; args: (reason: string) => unknown[];
+    send: (spy: Mock, reason: string) => Promise<Response>;
+  }> = [
+    { what: "an open-audit reason", status: 201, result: () => auditFixture(), args: (reason) => [{ ...openPayload(), reason }],
+      send: (open, reason) => createModerationPostHandler(moderatorDependencies(serviceHarness({ open })))(jsonRequest({ ...openPayload(), reason })) },
+    { what: "a recalibration plan", status: 200, args: (plan) => [targetAccountId, plan],
+      result: () => ({ targetAccountId, priorState: "RECALIBRATING", targetState: "ACTIVE", confirmedPatternCount: 2, reactivatedRepositoryCount: 2 }),
+      send: (close, plan) => createModerationClosePatchHandler(moderatorDependencies(serviceHarness({ close })))(jsonRequest({ targetAccountId, plan }, "PATCH")) },
+    ...(["dismiss", "substantiate"] as const).map((action) => ({
+      what: `a ${action} reason`, status: 200, args: (reason: string) => [auditId, reason],
+      result: () => auditFixture({ state: action === "dismiss" ? "DISMISSED" : "SUBSTANTIATED" }),
+      send: (decide: Mock, reason: string) => createModerationAuditPatchHandler(moderatorDependencies(serviceHarness({ [action]: decide })))(
+        jsonRequest({ action, reason }, "PATCH"), { params: Promise.resolve({ id: auditId }) }),
+    })),
+    { what: "a ban reversal reason", status: 200, result: () => banReversalFixture(), args: (reason) => [targetAccountId, reason],
+      send: (reverse, reason) => createModerationReversalPatchHandler(moderatorDependencies(serviceHarness({ reverse })))(jsonRequest({ targetAccountId, reason }, "PATCH")) },
+    { what: "an owner sanction reason", status: 200, result: () => ownerSanctionFixture(), args: (reason) => [{ ...ownerSanctionPayload(), reason }],
+      send: (ownerSanction, reason) => createModerationOwnerSanctionPatchHandler(moderatorDependencies(serviceHarness({ ownerSanction })))(
+        jsonRequest({ ...ownerSanctionPayload(), reason }, "PATCH")) },
+    { what: "an adjustment reason", status: 201, result: () => adjustmentFixture(), args: (reason) => [targetAccountId, reason],
+      send: (apply, reason) => createModerationAdjustmentPostHandler(moderatorDependencies(creditServiceHarness({ apply })))(jsonRequest({ targetAccountId, reason })) },
+    { what: "a reversal reason", status: 201, args: (reason) => [appliedAdjustmentId, reason],
+      result: () => adjustmentFixture({ id: reversalRecordId, reversalOf: appliedAdjustmentId }),
+      send: (reverse, reason) => createModerationReversalPostHandler(moderatorDependencies(creditServiceHarness({ reverse })))(jsonRequest({ ...reversalPayload(), reason })) },
+  ];
 
-    const response = await handler(jsonRequest({ ...openPayload(), reason: maxReason }));
+  it.each(capCases)("accepts $what of exactly the cap and rejects one past it before calling the service", async ({ status, result, args, send }) => {
+    const accepted = vi.fn().mockResolvedValue(result());
+    expect((await send(accepted, maxReason)).status).toBe(status);
+    expect(accepted).toHaveBeenCalledExactlyOnceWith({ id: moderatorSession.user.id, role: "MODERATOR" }, ...args(maxReason), { kind: "session" });
 
-    expect(response.status).toBe(201);
-    expect(open).toHaveBeenCalledExactlyOnceWith(
-      { id: moderatorSession.user.id, role: "MODERATOR" },
-      { ...openPayload(), reason: maxReason },
-      { kind: "session" },
-    );
-  });
-
-  it("rejects an open-audit reason past the cap before calling the service", async () => {
-    const open = vi.fn();
-    const handler = createModerationPostHandler(moderatorDependencies(serviceHarness({ open })));
-
-    const response = await handler(jsonRequest({ ...openPayload(), reason: overReason }));
-
-    expect(response.status).toBe(422);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "INVALID_REQUEST", message: "Invalid moderation request." },
-    });
-    expect(open).not.toHaveBeenCalled();
-  });
-
-  it("accepts a recalibration plan of exactly the cap", async () => {
-    const close = vi.fn().mockResolvedValue({
-      targetAccountId,
-      priorState: "RECALIBRATING",
-      targetState: "ACTIVE",
-      confirmedPatternCount: 2,
-      reactivatedRepositoryCount: 2,
-    });
-    const handler = createModerationClosePatchHandler(moderatorDependencies(serviceHarness({ close })));
-
-    const response = await handler(jsonRequest({ targetAccountId, plan: maxReason }, "PATCH"));
-
-    expect(response.status).toBe(200);
-    expect(close).toHaveBeenCalledExactlyOnceWith(
-      { id: moderatorSession.user.id, role: "MODERATOR" },
-      targetAccountId,
-      maxReason,
-      { kind: "session" },
-    );
-  });
-
-  it("rejects a recalibration plan past the cap before calling the service", async () => {
-    const close = vi.fn();
-    const handler = createModerationClosePatchHandler(moderatorDependencies(serviceHarness({ close })));
-
-    const response = await handler(jsonRequest({ targetAccountId, plan: overReason }, "PATCH"));
-
-    expect(response.status).toBe(422);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "INVALID_REQUEST", message: "Invalid moderation request." },
-    });
-    expect(close).not.toHaveBeenCalled();
-  });
-
-  it.each(["dismiss", "substantiate"] as const)(
-    "accepts a %s reason of exactly the cap",
-    async (action) => {
-      const decide = vi.fn().mockResolvedValue(
-        auditFixture({ state: action === "dismiss" ? "DISMISSED" : "SUBSTANTIATED" }),
-      );
-      const handler = createModerationAuditPatchHandler(
-        moderatorDependencies(serviceHarness({ [action]: decide })),
-      );
-
-      const response = await handler(
-        jsonRequest({ action, reason: maxReason }, "PATCH"),
-        { params: Promise.resolve({ id: auditId }) },
-      );
-
-      expect(response.status).toBe(200);
-      expect(decide).toHaveBeenCalledExactlyOnceWith(
-        { id: moderatorSession.user.id, role: "MODERATOR" },
-        auditId,
-        maxReason,
-        { kind: "session" },
-      );
-    },
-  );
-
-  it.each(["dismiss", "substantiate"] as const)(
-    "rejects a %s reason past the cap before calling the service",
-    async (action) => {
-      const decide = vi.fn();
-      const handler = createModerationAuditPatchHandler(
-        moderatorDependencies(serviceHarness({ [action]: decide })),
-      );
-
-      const response = await handler(
-        jsonRequest({ action, reason: overReason }, "PATCH"),
-        { params: Promise.resolve({ id: auditId }) },
-      );
-
-      expect(response.status).toBe(422);
-      await expect(response.json()).resolves.toEqual({
-        error: { code: "INVALID_REQUEST", message: "Invalid moderation request." },
-      });
-      expect(decide).not.toHaveBeenCalled();
-    },
-  );
-
-  it("accepts an adjustment reason of exactly the cap", async () => {
-    const apply = vi.fn().mockResolvedValue(adjustmentFixture());
-    const handler = createModerationAdjustmentPostHandler(
-      moderatorDependencies(creditServiceHarness({ apply })),
-    );
-
-    const response = await handler(jsonRequest({ targetAccountId, reason: maxReason }));
-
-    expect(response.status).toBe(201);
-    expect(apply).toHaveBeenCalledExactlyOnceWith(
-      { id: moderatorSession.user.id, role: "MODERATOR" },
-      targetAccountId,
-      maxReason,
-      { kind: "session" },
-    );
-  });
-
-  it("rejects an adjustment reason past the cap before calling the service", async () => {
-    const apply = vi.fn();
-    const handler = createModerationAdjustmentPostHandler(
-      moderatorDependencies(creditServiceHarness({ apply })),
-    );
-
-    const response = await handler(jsonRequest({ targetAccountId, reason: overReason }));
-
-    expect(response.status).toBe(422);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "INVALID_REQUEST", message: "Invalid moderation request." },
-    });
-    expect(apply).not.toHaveBeenCalled();
-  });
-
-  it("accepts a reversal reason of exactly the cap", async () => {
-    const reverse = vi.fn().mockResolvedValue(
-      adjustmentFixture({ id: reversalRecordId, reversalOf: appliedAdjustmentId }),
-    );
-    const handler = createModerationReversalPostHandler(
-      moderatorDependencies(creditServiceHarness({ reverse })),
-    );
-
-    const response = await handler(jsonRequest({ ...reversalPayload(), reason: maxReason }));
-
-    expect(response.status).toBe(201);
-    expect(reverse).toHaveBeenCalledExactlyOnceWith(
-      { id: moderatorSession.user.id, role: "MODERATOR" },
-      appliedAdjustmentId,
-      maxReason,
-      { kind: "session" },
-    );
-  });
-
-  it("rejects a reversal reason past the cap before calling the service", async () => {
-    const reverse = vi.fn();
-    const handler = createModerationReversalPostHandler(
-      moderatorDependencies(creditServiceHarness({ reverse })),
-    );
-
-    const response = await handler(jsonRequest({ ...reversalPayload(), reason: overReason }));
-
-    expect(response.status).toBe(422);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "INVALID_REQUEST", message: "Invalid moderation request." },
-    });
-    expect(reverse).not.toHaveBeenCalled();
+    const refused = vi.fn();
+    await expectRejection(await send(refused, overReason), 422, "INVALID_REQUEST", "Invalid moderation request.");
+    expect(refused).not.toHaveBeenCalled();
   });
 });
 
@@ -1375,6 +960,46 @@ const gateCases: ReadonlyArray<{
       invoke: (dependencies, request) =>
         createModerationCohortGetHandler(
           dependencies as Parameters<typeof createModerationCohortGetHandler>[0],
+        )(request),
+    },
+    {
+      family: "PATCH /api/moderation/reversal",
+      request: () => jsonRequest({ targetAccountId, reason: "The pattern does not hold." }, "PATCH"),
+      invoke: (dependencies, request) =>
+        createModerationReversalPatchHandler(
+          dependencies as Parameters<typeof createModerationReversalPatchHandler>[0],
+        )(request),
+    },
+    {
+      family: "PATCH /api/moderation/owner-sanction",
+      request: () => jsonRequest(ownerSanctionPayload(), "PATCH"),
+      invoke: (dependencies, request) =>
+        createModerationOwnerSanctionPatchHandler(
+          dependencies as Parameters<typeof createModerationOwnerSanctionPatchHandler>[0],
+        )(request),
+    },
+    {
+      family: "GET /api/moderation/recalibration",
+      request: () => recalibrationRequest(recalibrationQuery()),
+      invoke: (dependencies, request) =>
+        createModerationRecalibrationGetHandler(
+          dependencies as Parameters<typeof createModerationRecalibrationGetHandler>[0],
+        )(request),
+    },
+    {
+      family: "POST /api/moderation/recalibration/adjustment",
+      request: () => jsonRequest(adjustmentPayload()),
+      invoke: (dependencies, request) =>
+        createModerationAdjustmentPostHandler(
+          dependencies as Parameters<typeof createModerationAdjustmentPostHandler>[0],
+        )(request),
+    },
+    {
+      family: "POST /api/moderation/adjustments/reversal",
+      request: () => jsonRequest(reversalPayload()),
+      invoke: (dependencies, request) =>
+        createModerationReversalPostHandler(
+          dependencies as Parameters<typeof createModerationReversalPostHandler>[0],
         )(request),
     },
   ];
@@ -1462,6 +1087,21 @@ describe("the shared moderator authorization gate", () => {
     await expectRejection(response, 403, "FORBIDDEN", "Moderator authorization is required.");
     expect(createService).not.toHaveBeenCalled();
   });
+
+  // Every method of this service fails with what a database error carries ("then" stays unset so it is no thenable).
+  const leakyService = new Proxy({}, { get: (_service, name) => (name === "then" ? undefined : async () => {
+    throw new Error("postgresql://moderator:password@db.example/overflow");
+  }) });
+  it.each(gateCases.filter(({ family }) => !family.includes("/moderators")))("$family answers a failed service call with a sanitized 500", async ({ invoke, request }) => {
+    const response = await invoke({
+      getSession: async () => moderatorSession, findAccountByTokenHash: async () => null, getCurrentRole: async () => "MODERATOR", createService: async () => leakyService,
+    }, request());
+    const body = await response.json();
+
+    expect(response.status).toBe(500);
+    expect(body).toEqual({ error: { code: "INTERNAL_ERROR", message: "Unable to process moderation request." } });
+    expect(JSON.stringify(body)).not.toMatch(/postgresql|password/);
+  });
 });
 
 // A bearer ovf_ token authenticates every moderator-gated family as the
@@ -1489,10 +1129,10 @@ describe("the shared moderator gate's bearer credential", () => {
     findAccountByTokenHash: vi.fn().mockResolvedValue({ id: ownerId }),
     getCurrentRole: vi.fn().mockResolvedValue("MODERATOR"),
     // Every family's service shape at once, so the one harness serves the
-    // whole it.each: the moderation service's five methods and the moderators
-    // route's two.
+    // whole it.each: the moderation service's methods, the credit routes'
+    // three and the moderators route's two.
     createService: vi.fn(async () => ({
-      ...serviceHarness(),
+      ...serviceHarness(), ...creditServiceHarness(),
       listModerators: async () => [],
       setModeratorRole: async () => roleChange,
     })),
@@ -1568,96 +1208,28 @@ describe("the shared moderator gate's bearer credential", () => {
   );
 });
 
+const foreignOriginRejection: readonly [number, string, string] = [403, "FORBIDDEN", "The request origin is not allowed."];
+const unsupportedMediaTypeRejection: readonly [number, string, string] = [
+  415,
+  "UNSUPPORTED_MEDIA_TYPE",
+  "The request must use the application/json content type.",
+];
+
 describe("moderation mutations reachable only from the deployment's own origin", () => {
-  const auditContext = () => ({ params: Promise.resolve({ id: auditId }) });
-
-  it("refuses a foreign-origin audit opening before any session or database work", async () => {
+  it.each(
+    gateCases.filter(({ family }) => !family.startsWith("GET "))
+      .flatMap((gateCase) => [
+        { ...gateCase, what: "a foreign origin", headers: { origin: foreignOrigin }, rejection: foreignOriginRejection },
+        { ...gateCase, what: "a non-JSON body", headers: { "content-type": "text/plain" }, rejection: unsupportedMediaTypeRejection },
+        { ...gateCase, what: "a foreign origin with a non-JSON body", headers: { origin: foreignOrigin, "content-type": "text/plain" }, rejection: foreignOriginRejection },
+      ]),
+  )("$family refuses $what before any session or database work", async ({ invoke, request, headers, rejection }) => {
     const dependencies = unusedDependencies();
+    const sent = request();
 
-    const response = await createModerationPostHandler(dependencies)(
-      foreignTextRequest(openPayload()),
-    );
+    const response = await invoke(dependencies, new Request(sent, { headers: { ...Object.fromEntries(sent.headers), ...headers } }));
 
-    await expectRejection(response, ...foreignOriginRejection);
-    expectNoDependencyCall(dependencies);
-  });
-
-  it("refuses a trusted-origin audit opening that is not JSON", async () => {
-    const dependencies = unusedDependencies();
-
-    const response = await createModerationPostHandler(dependencies)(
-      trustedTextRequest(openPayload()),
-    );
-
-    await expectRejection(response, ...unsupportedMediaTypeRejection);
-    expectNoDependencyCall(dependencies);
-  });
-
-  it("refuses a foreign-origin recalibration closure before any session or database work", async () => {
-    const dependencies = unusedDependencies();
-
-    const response = await createModerationClosePatchHandler(dependencies)(
-      foreignTextRequest({ targetAccountId, plan: "Forged." }, "PATCH"),
-    );
-
-    await expectRejection(response, ...foreignOriginRejection);
-    expectNoDependencyCall(dependencies);
-  });
-
-  it("refuses a trusted-origin recalibration closure that is not JSON", async () => {
-    const dependencies = unusedDependencies();
-
-    const response = await createModerationClosePatchHandler(dependencies)(
-      trustedTextRequest({ targetAccountId, plan: "Wrong type." }, "PATCH"),
-    );
-
-    await expectRejection(response, ...unsupportedMediaTypeRejection);
-    expectNoDependencyCall(dependencies);
-  });
-
-  it("refuses a foreign-origin audit decision before any session or database work", async () => {
-    const dependencies = unusedDependencies();
-
-    const response = await createModerationAuditPatchHandler(dependencies)(
-      foreignTextRequest({ action: "dismiss", reason: "Forged." }, "PATCH"),
-      auditContext(),
-    );
-
-    await expectRejection(response, ...foreignOriginRejection);
-    expectNoDependencyCall(dependencies);
-  });
-
-  it("refuses a trusted-origin audit decision that is not JSON", async () => {
-    const dependencies = unusedDependencies();
-
-    const response = await createModerationAuditPatchHandler(dependencies)(
-      trustedTextRequest({ action: "dismiss", reason: "Wrong type." }, "PATCH"),
-      auditContext(),
-    );
-
-    await expectRejection(response, ...unsupportedMediaTypeRejection);
-    expectNoDependencyCall(dependencies);
-  });
-
-  it("refuses a foreign-origin moderator role change before any session or database work", async () => {
-    const dependencies = unusedDependencies();
-
-    const response = await createModeratorPostHandler(dependencies)(
-      foreignTextRequest({ targetAccountId, moderator: true }),
-    );
-
-    await expectRejection(response, ...foreignOriginRejection);
-    expectNoDependencyCall(dependencies);
-  });
-
-  it("refuses a trusted-origin moderator role change that is not JSON", async () => {
-    const dependencies = unusedDependencies();
-
-    const response = await createModeratorPostHandler(dependencies)(
-      trustedTextRequest({ targetAccountId, moderator: true }),
-    );
-
-    await expectRejection(response, ...unsupportedMediaTypeRejection);
+    await expectRejection(response, ...rejection);
     expectNoDependencyCall(dependencies);
   });
 
@@ -1710,8 +1282,7 @@ const roleChange: ModeratorRoleChange = {
   changedAt: "2026-09-05T10:00:00.000Z",
 };
 
-const { json: jsonRequest, foreignText: foreignTextRequest, trustedText: trustedTextRequest } =
-  guardedRequests("/api/moderation");
+const { json: jsonRequest } = guardedRequests("/api/moderation");
 
 async function expectRejection(
   response: Response,
@@ -1722,13 +1293,6 @@ async function expectRejection(
   expect(response.status).toBe(status);
   await expect(response.json()).resolves.toEqual({ error: { code, message } });
 }
-
-const foreignOriginRejection = [403, "FORBIDDEN", "The request origin is not allowed."] as const;
-const unsupportedMediaTypeRejection = [
-  415,
-  "UNSUPPORTED_MEDIA_TYPE",
-  "The request must use the application/json content type.",
-] as const;
 
 function cohortQuery() {
   return {
@@ -1775,6 +1339,17 @@ function openPayload() {
   };
 }
 
+function citedPayload() {
+  return {
+    targetAccountId,
+    reason: "A moderator cites the records that show a sustained pattern.",
+    citedRecords: [
+      { kind: "pull_request", id: auditId },
+      { kind: "issue_comment", id: repositoryScopeId, commentId: "9223372036854775807" },
+    ],
+  };
+}
+
 /**
  * A store whose every method fails the test if it is reached, so a route-level refusal is
  * proved to happen before any database work rather than merely instead of a happy path.
@@ -1787,10 +1362,12 @@ function unreachableCohortStore() {
   const store: ModerationStore = {
     loadCalibrationCohort,
     openAccountAudit: unreachable("openAccountAudit"),
+    openCitedAccountAudit: unreachable("openCitedAccountAudit"),
     dismissAccountAudit: unreachable("dismissAccountAudit"),
     substantiateAccountAudit: unreachable("substantiateAccountAudit"),
     closeRecalibration: unreachable("closeRecalibration"),
     reverseBan: unreachable("reverseBan"),
+    applyOwnerSanction: unreachable("applyOwnerSanction"),
     listModerators: unreachable("listModerators"),
     setModeratorRole: unreachable("setModeratorRole"),
   };
@@ -1798,7 +1375,7 @@ function unreachableCohortStore() {
 }
 
 function serviceHarness(overrides: Partial<{
-  open: (actor: { id: string; role: "MEMBER" | "MODERATOR" }, input: ReturnType<typeof openPayload>) => Promise<AccountAudit>;
+  open: (actor: { id: string; role: "MEMBER" | "MODERATOR" }, input: Parameters<AccountModerationService["openAccountAudit"]>[1]) => Promise<AccountAudit>;
   dismiss: (actor: { id: string; role: "MEMBER" | "MODERATOR" }, id: string, reason: string) => Promise<AccountAudit>;
   substantiate: (actor: { id: string; role: "MEMBER" | "MODERATOR" }, id: string, reason: string) => Promise<AccountAudit>;
   close: (actor: { id: string; role: "MEMBER" | "MODERATOR" }, id: string, plan: string) => Promise<RecalibrationClosure>;
@@ -1808,6 +1385,7 @@ function serviceHarness(overrides: Partial<{
     reason: string,
     credential: { kind: "session" } | { kind: "token"; tokenId: string } | null,
   ) => Promise<BanReversal>;
+  ownerSanction: AccountModerationService["applyOwnerSanction"];
   preview: (
     actor: { id: string; role: "MEMBER" | "MODERATOR" },
     input: ReturnType<typeof cohortQuery>,
@@ -1830,6 +1408,18 @@ function serviceHarness(overrides: Partial<{
     reverseBan:
       overrides.reverse ??
       (async () => banReversalFixture()),
+    applyOwnerSanction: overrides.ownerSanction ?? (async () => ownerSanctionFixture()),
+  };
+}
+
+function ownerSanctionPayload() {
+  return { memberAccountId: targetAccountId, ownerSanctionEventId: auditId, reason: "The member acts for its sanctioned owner." };
+}
+
+function ownerSanctionFixture(): OwnerSanction {
+  return {
+    memberAccountId: targetAccountId, ownerAccountId: moderatorSession.user.id, ownerSanctionEventId: auditId,
+    priorState: "ACTIVE", targetState: "BANNED", confirmedPatternCount: 0,
   };
 }
 
@@ -1866,6 +1456,7 @@ function auditFixture(overrides: Partial<AccountAudit> = {}): AccountAudit {
         differenceBetweenMeans: null,
       },
     },
+    citedRecords: null,
     ...overrides,
   };
 }

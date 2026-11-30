@@ -129,10 +129,12 @@ function createHarness(options: HarnessOptions = {}) {
   const store: ModerationStore = {
     loadCalibrationCohort: async () => null,
     openAccountAudit: async () => ({ kind: "not_found" }),
+    openCitedAccountAudit: async () => ({ kind: "not_found" }),
     dismissAccountAudit: async () => ({ kind: "not_found" }),
     substantiateAccountAudit: async () => ({ kind: "not_found" }),
     closeRecalibration: async () => ({ kind: "not_found" }),
     reverseBan: async () => ({ kind: "not_found" }),
+    applyOwnerSanction: async () => ({ kind: "not_found" }),
     listModerators: async () => [],
     setModeratorRole: async (input) => {
       calls.push(input);

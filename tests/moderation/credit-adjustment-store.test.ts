@@ -66,6 +66,13 @@ describe("PostgreSQL recalibration credit adjustments", () => {
     await expect(store.loadRecalibrationPreview(targetId)).resolves.toEqual({ kind: "not_found" });
     await expect(store.loadRecalibrationPreview(randomUUID())).resolves.toEqual({ kind: "not_found" });
     await expect(store.listCreditAdjustments(targetId)).resolves.toEqual([]);
+    // An audit substantiated on cited records carries no cohort to compute a figure from.
+    const cited = await seedActionableCohort();
+    await substantiateCitedAudit(cited);
+    await expect(store.loadRecalibrationPreview(cited.targetId)).resolves.toEqual({ kind: "not_found" });
+    await expect(store.applyRecalibrationCreditAdjustment({
+      actorId: cited.moderatorId, targetAccountId: cited.targetId, reason: "No cohort stands behind it.", credential: null,
+    })).resolves.toEqual({ kind: "not_found" });
   });
 
   it("previews the stored-snapshot figure with per-creditor lines from resolved pairs", async () => {
@@ -83,10 +90,7 @@ describe("PostgreSQL recalibration credit adjustments", () => {
     expect(preview.value.snapshot.targetAccountId).toBe(fixture.targetId);
     expect(preview.value.snapshot.selfWorkPairs).toHaveLength(10);
     expect(preview.value.snapshot.outsiderSettlementPairs).toHaveLength(10);
-    expect(preview.value.actionability).toEqual({
-      actionable: true,
-      reason: "SELF_WORK_UNDERCREDITED_OUTSIDERS",
-    });
+    expect(preview.value.actionability).toEqual({ actionable: true, reason: "SELF_WORK_UNDERCREDITED_OUTSIDERS" });
     expect(preview.value.totals).toEqual({ selfSum: 10, selfCount: 10, outSum: 0, outCount: 10 });
     expect(preview.value.figure).toEqual({ gapPerPair: 1, pairCount: 10, totalAmount: 10 });
     expect(preview.value.lines).toHaveLength(10);
@@ -426,14 +430,8 @@ describe("PostgreSQL recalibration credit adjustments", () => {
     const store = new PostgresRecalibrationCreditStore(sql);
     // self 10 pairs: one +1 delta and nine 0 deltas; outsider 13 pairs: one +1
     // and twelve 0. The gap is real and positive, but its figure rounds to zero.
-    const selfWorkDeltas: Array<readonly [number, number]> = [
-      [4, 5],
-      ...Array.from({ length: 9 }, () => [4, 4] as const),
-    ];
-    const outsiderDeltas: Array<readonly [number, number]> = [
-      [4, 5],
-      ...Array.from({ length: 12 }, () => [4, 4] as const),
-    ];
+    const selfWorkDeltas: Array<readonly [number, number]> = [[4, 5], ...Array.from({ length: 9 }, () => [4, 4] as const)];
+    const outsiderDeltas: Array<readonly [number, number]> = [[4, 5], ...Array.from({ length: 12 }, () => [4, 4] as const)];
     const fixture = await seedCohort({ selfWorkDeltas, outsiderDeltas });
     await openSubstantiatedAudit(fixture);
 
@@ -442,10 +440,7 @@ describe("PostgreSQL recalibration credit adjustments", () => {
     if (preview.kind !== "ok") {
       throw new Error("Expected the preview to load.");
     }
-    expect(preview.value.actionability).toEqual({
-      actionable: true,
-      reason: "SELF_WORK_UNDERCREDITED_OUTSIDERS",
-    });
+    expect(preview.value.actionability).toEqual({ actionable: true, reason: "SELF_WORK_UNDERCREDITED_OUTSIDERS" });
     expect(preview.value.figure).toEqual({ gapPerPair: 3 / 130, pairCount: 13, totalAmount: 0 });
     expect(preview.value.lines).toEqual([]);
 
@@ -663,6 +658,8 @@ describe("PostgreSQL recalibration credit adjustments", () => {
     });
     const newerAuditId = await openSubstantiatedAudit(newerCohort);
     expect(newerAuditId).not.toBe(olderAuditId);
+    // A later cited substantiation leaves the figure on the newest calibration audit.
+    await substantiateCitedAudit(newerCohort);
 
     const preview = await store.loadRecalibrationPreview(targetId);
     expect(preview.kind).toBe("ok");
@@ -903,6 +900,16 @@ async function openSubstantiatedAudit(fixture: CohortFixture): Promise<string> {
     throw new Error("Expected the audit to substantiate.");
   }
   return opened.value.id;
+}
+
+async function substantiateCitedAudit(fixture: CohortFixture): Promise<void> {
+  const store = new PostgresModerationStore(sql);
+  const opened = await store.openCitedAccountAudit({ actorId: fixture.moderatorId, targetAccountId: fixture.targetId, reason: "Cited evidence.",
+    citedRecords: [{ kind: "settlement", id: fixture.outsiderPairs[0]!.settlementId }], credential: null });
+  expect(opened.kind).toBe("ok");
+  await expect(store.substantiateAccountAudit({
+    actorId: fixture.moderatorId, auditId: opened.kind === "ok" ? opened.value.id : "", reason: "Confirmed.", credential: null,
+  })).resolves.toMatchObject({ kind: "ok" });
 }
 
 /**

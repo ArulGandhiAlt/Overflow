@@ -265,7 +265,7 @@ describe("the dependency audit workflow's audit step", () => {
       await tempDirectories.disposeAsync(root);
     });
 
-    function runStep(outcomes: ScriptedOutcome[], options?: { delaySeconds?: string }): { status: number | null; stdout: string; attempts: number; sleeps: string[] } {
+    function runStep(outcomes: ScriptedOutcome[], options?: { delaySeconds?: string; stubEnv?: "prefixed" | "legacy" | "both" }): { status: number | null; stdout: string; attempts: number; sleeps: string[] } {
       cases += 1;
       const home = join(root, `case-${cases}`);
       mkdirSync(join(home, "bin"), { recursive: true });
@@ -276,7 +276,7 @@ describe("the dependency audit workflow's audit step", () => {
       writeFileSync(
         join(home, "bin", "pnpm"),
         [
-          "#!/usr/bin/env node", 'const fs = require("node:fs");', 'const dir = process.env.AUDIT_STUB_DIR;',
+          "#!/usr/bin/env node", 'const fs = require("node:fs");', 'const dir = process.env.OVERFLOW_AUDIT_STUB_DIR ?? process.env.AUDIT_STUB_DIR;',
           'const n = Number(fs.readFileSync(dir + "/counter", "utf8").trim());', 'fs.writeFileSync(dir + "/counter", String(n + 1));',
           'const outcomes = JSON.parse(fs.readFileSync(dir + "/outcomes.json", "utf8"));', "const outcome = outcomes[Math.min(n, outcomes.length - 1)];",
           "process.stdout.write(outcome.stdout);", "process.stderr.write(outcome.stderr);", "process.exit(outcome.code);", "",
@@ -286,7 +286,7 @@ describe("the dependency audit workflow's audit step", () => {
         join(home, "bin", "sleep"),
         [
           "#!/usr/bin/env node",
-          'require("node:fs").appendFileSync(process.env.AUDIT_STUB_DIR + "/sleeps", process.argv.slice(2).join(" ") + "\\n");',
+          'require("node:fs").appendFileSync((process.env.OVERFLOW_AUDIT_STUB_DIR ?? process.env.AUDIT_STUB_DIR) + "/sleeps", process.argv.slice(2).join(" ") + "\\n");',
           "",
         ].join("\n"),
       );
@@ -295,13 +295,14 @@ describe("the dependency audit workflow's audit step", () => {
       const script = join(home, "audit.sh");
       writeFileSync(script, auditSteps[0]!.run!);
 
-      const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${join(home, "bin")}:${process.env.PATH}`, AUDIT_STUB_DIR: home, OVERFLOW_EVENT_NAME: "schedule" };
-      // Omitting the key entirely is how the shipped default is exercised.
-      if (options?.delaySeconds !== undefined) {
-        env.DEPENDENCY_AUDIT_RETRY_DELAY_SECONDS = options.delaySeconds;
-      } else {
-        delete env.DEPENDENCY_AUDIT_RETRY_DELAY_SECONDS;
-      }
+      const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${join(home, "bin")}:${process.env.PATH}`, OVERFLOW_AUDIT_STUB_DIR: home, OVERFLOW_EVENT_NAME: "schedule" };
+      if (options?.stubEnv === "legacy") delete env.OVERFLOW_AUDIT_STUB_DIR;
+      if (options?.stubEnv === "legacy") env.AUDIT_STUB_DIR = home;
+      else if (options?.stubEnv === "both") env.AUDIT_STUB_DIR = join(home, "unused");
+      else delete env.AUDIT_STUB_DIR;
+      // Omit the key entirely to exercise the shipped default.
+      if (options?.delaySeconds !== undefined) env.DEPENDENCY_AUDIT_RETRY_DELAY_SECONDS = options.delaySeconds;
+      else delete env.DEPENDENCY_AUDIT_RETRY_DELAY_SECONDS;
 
       const result = runBoundedScript(["bash", "-e", script], home, env, STEP_TIMEOUT_MS);
       return { status: result.status, stdout: result.stdout, attempts: Number(readFileSync(counter, "utf8").trim()),
@@ -325,12 +326,11 @@ describe("the dependency audit workflow's audit step", () => {
       expect(outcome.sleeps).toEqual([]);
     });
 
-    it("retries a transient registry failure and passes when the endpoint recovers", () => {
-      const outcome = runStep([SERVER_5XX, CLEAN], { delaySeconds: RETRY_DELAY });
+    it.each(["prefixed", "legacy", "both"] as const)("retries a transient registry failure and passes when the endpoint recovers (%s)", (stubEnv) => {
+      const outcome = runStep([SERVER_5XX, CLEAN], { delaySeconds: RETRY_DELAY, stubEnv });
       expect(outcome.status).toBe(0);
       expect(outcome.attempts).toBe(2);
-      // One sleep, and it is the delay asked for — the backoff is the record
-      // the stub kept, not a literal the script happens to contain.
+      // Check the recorded backoff, not a literal in the script.
       expect(outcome.sleeps).toEqual([RETRY_DELAY]);
     });
 

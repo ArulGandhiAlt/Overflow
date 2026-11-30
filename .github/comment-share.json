@@ -12,8 +12,8 @@
     3682
   ],
   ".github/workflows/ci-pr.yml": [
-    14385,
-    36012
+    14301,
+    35909
   ],
   ".github/workflows/ci.yml": [
     7386,
@@ -291,10 +291,6 @@
     1464,
     3826
   ],
-  "scripts/account.ts": [
-    862,
-    5683
-  ],
   "scripts/await-pr-suite.ts": [
     4134,
     13438
@@ -318,10 +314,6 @@
   "scripts/ci-base-freshness.sh": [
     1054,
     5179
-  ],
-  "scripts/commit_scopes.py": [
-    5577,
-    11125
   ],
   "scripts/container-build.sh": [
     1510,
@@ -868,8 +860,8 @@
     1436
   ],
   "src/lib/legal-revisions.ts": [
-    2790,
-    3214
+    2782,
+    3206
   ],
   "src/lib/logging/journal-levels.ts": [
     464,

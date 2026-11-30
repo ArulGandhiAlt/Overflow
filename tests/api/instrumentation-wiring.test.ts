@@ -11,7 +11,7 @@ import { validDifficultyScheme } from "../support/difficulty-scheme";
 /**
  * `register()` type-checks whether or not it starts anything, so what this pins
  * is that the server's instrumentation hook actually arms both halves of
- * reconciliation, and that the sweep enqueues under its own reason.
+ * reconciliation, and that the sweep enqueues under the reason it names.
  */
 
 const { enqueued, jobs, startSweep, startWorker, sweep, catchups, drain, resolveToken, markRejected, finalizeRuns, pruneRows, workSql, coordinationSql } = vi.hoisted(() => ({
@@ -140,12 +140,8 @@ describe("server instrumentation", () => {
     vi.stubEnv("NEXT_PHASE", "");
     vi.stubEnv("OVERFLOW_DISABLE_RECONCILIATION_SWEEP", "");
     const events: { sink: "info" | "error"; args: unknown[] }[] = [];
-    vi.spyOn(console, "info").mockImplementation((...args: unknown[]) => {
-      events.push({ sink: "info", args });
-    });
-    vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
-      events.push({ sink: "error", args });
-    });
+    vi.spyOn(console, "info").mockImplementation((...args: unknown[]) => { events.push({ sink: "info", args }); });
+    vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => { events.push({ sink: "error", args }); });
     const { register } = await import("@/instrumentation");
     await register();
     const worker = startWorker.mock.calls[0]![0] as ReconciliationWorkerSchedule;
@@ -202,9 +198,7 @@ describe("server instrumentation", () => {
     expect(info).not.toHaveBeenCalled();
     drain.mockResolvedValueOnce(["FAILED", "RETRY_SCHEDULED", "DEFERRED"]);
     await schedule.drain();
-    expect(info.mock.calls).toEqual([
-      [expect.any(String), { DEFERRED: 3, IDLE: 1, FAILED: 1, RETRY_SCHEDULED: 1 }],
-    ]);
+    expect(info.mock.calls).toEqual([[expect.any(String), { DEFERRED: 3, IDLE: 1, FAILED: 1, RETRY_SCHEDULED: 1 }]]);
     expect(error).not.toHaveBeenCalled();
   });
 
@@ -234,10 +228,7 @@ describe("server instrumentation", () => {
     vi.stubEnv("JOURNAL_STREAM", `${dev}:${ino}`);
     vi.stubEnv("OVERFLOW_DISABLE_RECONCILIATION_SWEEP", "1");
     vi.stubGlobal("console", new Console({ stdout: process.stdout, stderr: process.stderr, colorMode: false }));
-    const methods = {
-      error: Object.getOwnPropertyDescriptor(console, "error")!,
-      warn: Object.getOwnPropertyDescriptor(console, "warn")!,
-    };
+    const methods = { error: Object.getOwnPropertyDescriptor(console, "error")!, warn: Object.getOwnPropertyDescriptor(console, "warn")! };
     const chunks: string[] = [];
     vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
       chunks.push(String(chunk));
@@ -278,7 +269,7 @@ describe("server instrumentation", () => {
     expect(vi.isMockFunction(console.error)).toBe(false);
   });
 
-  it("starts the worker and the sweep, and sweeps under the sweep's own reason", async () => {
+  it("starts the worker and the sweep, and enqueues each slot under the reason the sweep names", async () => {
     vi.stubEnv("NEXT_RUNTIME", "nodejs");
     vi.stubEnv("NEXT_PHASE", "");
     vi.stubEnv("OVERFLOW_DISABLE_RECONCILIATION_SWEEP", "");
@@ -305,19 +296,18 @@ describe("server instrumentation", () => {
     expect(pruneRows).toHaveBeenCalledExactlyOnceWith(workSql);
 
     await schedule.runSweep();
-    const dependencies = sweep.mock.calls[0]![0] as { enqueue(id: string): Promise<unknown> };
-    await dependencies.enqueue("repository-1");
+    const dependencies = sweep.mock.calls[0]![0] as { enqueue(id: string, reason: "SWEEP" | "WEBHOOK"): Promise<unknown> };
+    await dependencies.enqueue("repository-1", "SWEEP");
+    await dependencies.enqueue("repository-2", "WEBHOOK");
 
-    expect(enqueued).toEqual([{ repositoryId: "repository-1", reason: "SWEEP" }]);
+    expect(enqueued).toEqual([{ repositoryId: "repository-1", reason: "SWEEP" }, { repositoryId: "repository-2", reason: "WEBHOOK" }]);
 
     // The catch-up state machine rides the same runSweep: the tick is invoked
     // beside the rotation, and the enqueue it is handed runs on the advance's
     // own transaction under the sweep's reason — the atomic claim the tracker
     // depends on.
     expect(catchups).toHaveBeenCalledTimes(1);
-    const catchupDependencies = catchups.mock.calls[0]![0] as {
-      enqueue(repositoryId: string, transaction: unknown): Promise<unknown>;
-    };
+    const catchupDependencies = catchups.mock.calls[0]![0] as { enqueue(repositoryId: string, transaction: unknown): Promise<unknown>; };
     const markerTransaction = { marker: true };
     await catchupDependencies.enqueue("repository-1", markerTransaction);
     expect(jobs).toEqual([{ repositoryId: "repository-1", reason: "SWEEP", sql: markerTransaction }]);
@@ -327,10 +317,7 @@ describe("server instrumentation", () => {
     // repository's sponsor credential and reads the count from the forge — so
     // deleting either wiring line fails here instead of leaving the sweep
     // unmeasured.
-    const sweepDependencies = sweep.mock.calls[0]![0] as {
-      sizeStore: unknown;
-      measureSize(repositoryId: string): Promise<number | null>;
-    };
+    const sweepDependencies = sweep.mock.calls[0]![0] as { sizeStore: unknown; measureSize(repositoryId: string): Promise<number | null>; };
     expect(sweepDependencies.sizeStore).toBeDefined();
     expect(sweepDependencies.measureSize).toBeTypeOf("function");
     const countRequests: Request[] = [];

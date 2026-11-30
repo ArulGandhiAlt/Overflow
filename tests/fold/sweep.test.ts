@@ -233,10 +233,7 @@ describe("scheduled reconciliation sweep", () => {
     // Groups are offered per sponsor in sponsor order, each with only its own
     // repositories and its own slot time; A's spent budget costs B nothing.
     // The listing order passes through per group; the round store sorts ids.
-    expect(slots).toEqual([
-      { sponsorId: "sponsor-a", repositoryIds: ["a2", "a1"] },
-      { sponsorId: "sponsor-b", repositoryIds: ["b1"] },
-    ]);
+    expect(slots).toEqual([{ sponsorId: "sponsor-a", repositoryIds: ["a2", "a1"] }, { sponsorId: "sponsor-b", repositoryIds: ["b1"] }]);
     expect(ticks).toEqual([new Date("2030-01-01T00:00:00Z")]);
     expect(offered).toEqual(["b1"]);
     expect(summary).toEqual({ attempted: 1, enqueued: 1, failed: 0 });
@@ -248,9 +245,7 @@ describe("scheduled reconciliation sweep", () => {
     await expect(
       sweepReconciliations({
         listActiveRepositorySponsors: async () => pairs("repo-a", "repo-b", "repo-c"),
-        enqueue: async (repositoryId) => {
-          enqueued.push(repositoryId);
-        },
+        enqueue: async (repositoryId) => { enqueued.push(repositoryId); },
       }),
     ).resolves.toEqual({ attempted: 3, enqueued: 3, failed: 0 });
 
@@ -266,9 +261,7 @@ describe("scheduled reconciliation sweep", () => {
     await expect(
       sweepReconciliations({
         listActiveRepositorySponsors: async () => pairs("cooling", "failed", "queued"),
-        enqueue: async (repositoryId) => {
-          enqueued.push(repositoryId);
-        },
+        enqueue: async (repositoryId) => { enqueued.push(repositoryId); },
       }),
     ).resolves.toEqual({ attempted: 3, enqueued: 3, failed: 0 });
 
@@ -289,9 +282,7 @@ describe("scheduled reconciliation sweep", () => {
           }
           enqueued.push(repositoryId);
         },
-        onFailure: (repositoryId, error) => {
-          failures.push({ repositoryId, error });
-        },
+        onFailure: (repositoryId, error) => { failures.push({ repositoryId, error }); },
       }),
     ).resolves.toEqual({ attempted: 3, enqueued: 2, failed: 1 });
 
@@ -320,9 +311,7 @@ describe("scheduled reconciliation sweep", () => {
     await expect(
       sweepReconciliations({
         listActiveRepositorySponsors: async () => pairs(),
-        enqueue: async () => {
-          throw new Error("should not be enqueued");
-        },
+        enqueue: async () => { throw new Error("should not be enqueued"); },
       }),
     ).resolves.toEqual({ attempted: 0, enqueued: 0, failed: 0 });
   });
@@ -332,9 +321,7 @@ describe("scheduled reconciliation sweep", () => {
     let sweeps = 0;
 
     startReconciliationSweep({
-      runSweep: async () => {
-        sweeps += 1;
-      },
+      runSweep: async () => { sweeps += 1; },
       schedule: timer.schedule,
     });
     await timer.settle();
@@ -792,9 +779,7 @@ describe("scheduled reconciliation sweep", () => {
       await expect(
         sweepReconciliations({
           listActiveRepositorySponsors: async () => pairs("repo-a"),
-          enqueue: async () => {
-            throw unqueued;
-          },
+          enqueue: async () => { throw unqueued; },
           // The ordinary shape of a reporter that ships the failure somewhere:
           // async, and able to reject. A `try` around the call cannot see that
           // rejection, and the returned promise is not the sweep's to discard.
@@ -838,9 +823,7 @@ describe("scheduled reconciliation sweep", () => {
             }
             enqueued.push(repositoryId);
           },
-          onFailure: () => {
-            throw new Error("The failure hook itself failed");
-          },
+          onFailure: () => { throw new Error("The failure hook itself failed"); },
         }),
       ).resolves.toEqual({ attempted: 4, enqueued: 3, failed: 1 });
 
@@ -937,9 +920,7 @@ describe("scheduled reconciliation sweep", () => {
     };
 
     try {
-      await expect(sweepReconciliations(dependencies)).resolves.toEqual({
-        attempted: 1, enqueued: 0, failed: 1,
-      });
+      await expect(sweepReconciliations(dependencies)).resolves.toEqual({ attempted: 1, enqueued: 0, failed: 1 });
       expect(logged.mock.calls).toEqual([
         ["Reconciliation failed for repository", "repo-a", errorLogToken(unqueued)],
       ]);
@@ -969,9 +950,7 @@ describe("scheduled reconciliation sweep", () => {
     };
 
     try {
-      await expect(sweepReconciliations(dependencies)).resolves.toEqual({
-        attempted: 1, enqueued: 0, failed: 1,
-      });
+      await expect(sweepReconciliations(dependencies)).resolves.toEqual({ attempted: 1, enqueued: 0, failed: 1 });
       expect(dependencies.failures).toEqual([{ repositoryId: "repo-a", error: unqueued }]);
       expect(logged).not.toHaveBeenCalled();
     } finally {
@@ -999,9 +978,7 @@ describe("scheduled reconciliation sweep", () => {
       },
     };
 
-    await expect(sweepReconciliations(dependencies)).resolves.toEqual({
-      attempted: 3, enqueued: 1, failed: 2,
-    });
+    await expect(sweepReconciliations(dependencies)).resolves.toEqual({ attempted: 3, enqueued: 1, failed: 2 });
     expect(failures).toEqual(["repo-a", "repo-c"]);
     expect(reads).toBe(2);
   });
@@ -1020,9 +997,7 @@ describe("scheduled reconciliation sweep", () => {
     } as unknown as ReconciliationSweepDependencies;
 
     try {
-      await expect(sweepReconciliations(dependencies)).resolves.toEqual({
-        attempted: 1, enqueued: 0, failed: 1,
-      });
+      await expect(sweepReconciliations(dependencies)).resolves.toEqual({ attempted: 1, enqueued: 0, failed: 1 });
       expect(logged.mock.calls).toEqual([
         ["Reconciliation failed for repository", "repo-a", errorLogToken(unqueued)],
       ]);

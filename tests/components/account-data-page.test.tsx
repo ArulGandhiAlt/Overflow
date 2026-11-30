@@ -50,15 +50,9 @@ function follows(earlier: Element, later: Element): boolean {
 // without matching its or its introduction's wording.
 function keptList(section: Element): Element {
   const lists = Array.from(section.querySelectorAll("ul"));
-  expect(
-    lists,
-    "the section renders two lists: what it stores, then how long it is kept",
-  ).toHaveLength(2);
+  expect(lists, "the section renders two lists: what it stores, then how long it is kept").toHaveLength(2);
   const kept = lists[1]!;
-  expect(
-    kept.previousElementSibling?.tagName,
-    "the kept list is introduced by a paragraph",
-  ).toBe("P");
+  expect(kept.previousElementSibling?.tagName, "the kept list is introduced by a paragraph").toBe("P");
   return kept;
 }
 
@@ -109,18 +103,14 @@ describe("account-data notice page", () => {
       expect(section.querySelector(`#${CSS.escape(labelledBy!)}`)).not.toBeNull();
       expect(section.querySelector("h2")).not.toBeNull();
     }
-    expect(
-      new Set(sections.map((section) => section.getAttribute("aria-labelledby"))).size,
-      "no labelledby id names two sections",
-    ).toBe(sections.length);
+    expect(new Set(sections.map((section) => section.getAttribute("aria-labelledby"))).size, "no labelledby id names two sections").toBe(sections.length);
   });
 
   it("keeps every internal link on a page route or the generated notices asset", async () => {
     await renderAccountDataPage();
 
     const routes = new Set(
-      readdirSync(resolve(process.cwd(), "src/app"), { recursive: true })
-        .map(String)
+      readdirSync(resolve(process.cwd(), "src/app"), { recursive: true }).map(String)
         .filter((path) => path.endsWith("page.tsx"))
         .map((path) => {
           const directory = path.slice(0, -"page.tsx".length).replace(/\/+$/, "");
@@ -130,8 +120,7 @@ describe("account-data notice page", () => {
     // The build writes this file into the dist dir; its route serves the URL.
     routes.add("/third-party-notices.txt");
 
-    const internal = Array.from(document.querySelectorAll("a[href]"))
-      .map((anchor) => anchor.getAttribute("href") ?? "")
+    const internal = Array.from(document.querySelectorAll("a[href]")).map((anchor) => anchor.getAttribute("href") ?? "")
       .filter((href) => href.startsWith("/") && !href.startsWith("//"));
 
     expect(internal.length).toBeGreaterThan(0);
@@ -143,8 +132,7 @@ describe("account-data notice page", () => {
     vi.stubEnv("OVERFLOW_APP_URL", "https://overflow.nitjsefni.eu");
     await renderAccountDataPage();
 
-    const external = Array.from(document.querySelectorAll("a[href]"))
-      .map((anchor) => anchor.getAttribute("href") ?? "")
+    const external = Array.from(document.querySelectorAll("a[href]")).map((anchor) => anchor.getAttribute("href") ?? "")
       .filter((href) => /^https?:/i.test(href));
 
     expect(external.length).toBeGreaterThan(0);
@@ -278,38 +266,24 @@ describe("account-data notice page", () => {
     await renderAccountDataPage();
 
     const deletion = sectionLabelledBy("account-data-deletion-heading");
-    const [removesList, keepsList, afterwardsList, preconditionsList] = Array.from(
-      deletion.querySelectorAll("ul"),
-    );
+    const [removesList, keepsList, afterwardsList, preconditionsList] = Array.from(deletion.querySelectorAll("ul"));
     expect(removesList, "the deletion section's first list holds what deletion removes").toBeDefined();
     expect(keepsList, "the deletion section's second list holds what deletion keeps").toBeDefined();
     expect(afterwardsList, "the deletion section's third list holds what happens afterwards").toBeDefined();
-    expect(
-      preconditionsList,
-      "the deletion section's fourth list holds the preconditions and limits",
-    ).toBeDefined();
+    expect(preconditionsList, "the deletion section's fourth list holds the preconditions and limits").toBeDefined();
     for (const list of [removesList!, keepsList!, afterwardsList!, preconditionsList!]) {
-      expect(
-        list.previousElementSibling?.tagName,
-        "each of the deletion section's lists is introduced by a paragraph",
-      ).toBe("P");
+      expect(list.previousElementSibling?.tagName, "each of the deletion section's lists is introduced by a paragraph").toBe("P");
     }
     expect(follows(removesList!, keepsList!), "the keeps list follows the removes list").toBe(true);
     expect(follows(keepsList!, afterwardsList!), "the afterwards list follows the keeps list").toBe(true);
-    expect(
-      follows(afterwardsList!, preconditionsList!),
-      "the preconditions list follows the afterwards list",
-    ).toBe(true);
+    expect(follows(afterwardsList!, preconditionsList!), "the preconditions list follows the afterwards list").toBe(true);
 
     const keepsItems = Array.from(keepsList!.querySelectorAll("li"));
     expect(
       keepsItems,
-      "the keeps list holds four items: the retained identifiers, role and standing, the ledger records, and the free text others wrote",
+      "the keeps list holds four items: the retained identifiers, standing (the role is not kept), the ledger records, and the free text others wrote",
     ).toHaveLength(4);
-    expect(
-      follows(keepsItems[2]!, keepsItems[3]!),
-      "the free-text item is the keeps list's last item, after the ledger-records item",
-    ).toBe(true);
+    expect(follows(keepsItems[2]!, keepsItems[3]!), "the free-text item is the keeps list's last item, after the ledger-records item").toBe(true);
   });
 
   it("opens with the controller section, which carries both contact routes", async () => {
@@ -322,10 +296,7 @@ describe("account-data notice page", () => {
     expect(controller, "the controller section exists").not.toBeNull();
     expect(controller).toHaveAttribute("aria-labelledby", "account-data-controller-heading");
     expect(controller!.querySelector("h2")).not.toBeNull();
-    expect(
-      sections[0],
-      "the controller section is the first surface after the page heading",
-    ).toBe(controller);
+    expect(sections[0], "the controller section is the first surface after the page heading").toBe(controller);
     expect(
       controller!.querySelector('a[href="https://github.com/Nitjsefnie/Overflow/issues"]'),
       "the controller section names the public issue tracker",
@@ -359,9 +330,7 @@ describe("account-data notice page", () => {
 
     expect(sectionLabelledBy("account-data-work-mail-heading")).toHaveAttribute("data-work-mail", configured ? "on" : "off");
     expect(document.querySelector("form")).toBeNull();
-    const hrefs = Array.from(document.querySelectorAll("a[href]")).map(
-      (anchor) => anchor.getAttribute("href") ?? "",
-    );
+    const hrefs = Array.from(document.querySelectorAll("a[href]")).map((anchor) => anchor.getAttribute("href") ?? "");
     expect(hrefs.filter((href) => href.startsWith("mailto:") || /emails/i.test(href))).toEqual([]);
   });
 
@@ -401,14 +370,7 @@ describe("account-data notice page", () => {
     const lists = [...scoring.querySelectorAll("ul")];
     expect(lists, "the scoring section renders one list").toHaveLength(1);
     const items = [...lists[0]!.querySelectorAll("li")].map((item) => item.textContent);
-    expect(items).toEqual([
-      expect.any(String),
-      expect.any(String),
-      expect.any(String),
-      expect.any(String),
-      ...SANCTION_EFFECT_RULES,
-      expect.any(String),
-    ]);
+    expect(items).toEqual([expect.any(String), expect.any(String), expect.any(String), expect.any(String), ...SANCTION_EFFECT_RULES, expect.any(String)]);
   });
 
   it("discloses the sanction-contest request data facts in the scoring section", async () => {
@@ -493,13 +455,7 @@ describe("account-data notice page", () => {
     const recipients = sectionLabelledBy("account-data-recipients-heading");
     const text = recipients.textContent ?? "";
 
-    for (const recipient of [
-      /Cloudflare, Inc\./i,
-      /GitHub, Inc\./i,
-      /GitLab,\s+Inc\./i,
-      /Google LLC/i,
-      /Discord Inc\./i,
-    ]) {
+    for (const recipient of [/Cloudflare, Inc\./i, /GitHub, Inc\./i, /GitLab,\s+Inc\./i, /Google LLC/i, /Discord Inc\./i]) {
       expect(text, "each US recipient is named in the section").toMatch(recipient);
     }
     expect(text, "the active DPF List statement names its source and check date").toMatch(
@@ -541,19 +497,10 @@ describe("account-data notice page", () => {
     const lists = Array.from(retention.querySelectorAll("ul"));
     expect(lists, "the retention section renders one list").toHaveLength(1);
     const items = Array.from(lists[0]!.querySelectorAll("li"));
-    expect(
-      items,
-      "the retention list holds eleven items, the privileged-action export among them tenth",
-    ).toHaveLength(11);
+    expect(items, "the retention list holds eleven items, the privileged-action export among them tenth").toHaveLength(11);
     const [backupsItem, exportItem, nightlyCopyItem] = items.slice(8, 11);
-    expect(
-      follows(backupsItem!, exportItem!),
-      "the export item follows the daily-backups item",
-    ).toBe(true);
-    expect(
-      follows(exportItem!, nightlyCopyItem!),
-      "the nightly-copy item follows the export item",
-    ).toBe(true);
+    expect(follows(backupsItem!, exportItem!), "the export item follows the daily-backups item").toBe(true);
+    expect(follows(exportItem!, nightlyCopyItem!), "the nightly-copy item follows the export item").toBe(true);
   });
 
   it("pins the change log's retention horizon to the constant, from the kept list's third item", async () => {
@@ -567,10 +514,7 @@ describe("account-data notice page", () => {
     ).toHaveLength(6);
     const changeLogItem = items[2]!;
     const receiptsItem = items[3]!;
-    expect(
-      follows(changeLogItem, receiptsItem),
-      "the receipts item follows the change-log item",
-    ).toBe(true);
+    expect(follows(changeLogItem, receiptsItem), "the receipts item follows the change-log item").toBe(true);
 
     const text = changeLogItem.textContent ?? "";
     expect(
@@ -589,10 +533,7 @@ describe("account-data notice page", () => {
       "the kept list holds six items: re-reads, an unreadable repository, the change log, webhook receipts, unregistering, and the backups pointer",
     ).toHaveLength(6);
     const receiptsItem = items[3]!;
-    expect(
-      follows(items[2]!, receiptsItem),
-      "the receipts item follows the change-log item",
-    ).toBe(true);
+    expect(follows(items[2]!, receiptsItem), "the receipts item follows the change-log item").toBe(true);
 
     const text = receiptsItem.textContent ?? "";
     expect(text, "a processed receipt's 30-day window is the constant's value").toMatch(
@@ -678,10 +619,7 @@ describe("controller identity renders from the instance's configuration (issue 1
       controller.querySelector('a[href="https://github.com/Nitjsefnie/Overflow/security/advisories/new"]'),
       "the hosted instance publishes the project's private reporting form",
     ).not.toBeNull();
-    expect(
-      document.querySelector(".self-hosted-statement"),
-      "the hosted instance states no self-hosted disclosure",
-    ).toBeNull();
+    expect(document.querySelector(".self-hosted-statement"), "the hosted instance states no self-hosted disclosure").toBeNull();
   });
 
   it("renders the plain self-hosted statement on another origin, and publishes no channel the operator never configured", async () => {
@@ -697,19 +635,14 @@ describe("controller identity renders from the instance's configuration (issue 1
     ).toContain("https://overflow.nitjsefni.eu");
 
     const controller = document.getElementById("account-data-controller-heading")!.closest("section")!;
-    expect(
-      controller.querySelectorAll("a[href]"),
-      "no contact detail is invented for an operator who configured none",
-    ).toHaveLength(0);
+    expect(controller.querySelectorAll("a[href]"), "no contact detail is invented for an operator who configured none").toHaveLength(0);
     // Scoped before document-wide on purpose: the deletion description is the
     // mention a regression is likeliest to leave behind, so its own guard runs
     // first and a deletion-section regression fails HERE, naming the location,
     // instead of at the document-wide guard below — which would fire on a tracker
     // link anywhere at all and leave this one unreachable.
     expect(
-      document
-        .getElementById("account-data-deletion-heading")!
-        .closest("section")!
+      document.getElementById("account-data-deletion-heading")!.closest("section")!
         .querySelector('a[href="https://github.com/Nitjsefnie/Overflow/issues"]'),
       "the deletion description does not send readers to the maintainer's tracker",
     ).toBeNull();
@@ -752,23 +685,17 @@ describe("controller identity renders from the instance's configuration (issue 1
     // the secondary mentions render the configured channel too, not only the
     // controller section.
     expect(
-      document
-        .getElementById("account-data-non-member-heading")!
-        .closest("section")!
+      document.getElementById("account-data-non-member-heading")!.closest("section")!
         .querySelector('a[href="https://issues.example.org/overflow-requests"]'),
       "the non-member section's removal request names the operator's channel",
     ).not.toBeNull();
     expect(
-      document
-        .getElementById("account-data-controls-heading")!
-        .closest("section")!
+      document.getElementById("account-data-controls-heading")!.closest("section")!
         .querySelector('a[href="https://issues.example.org/overflow-requests"]'),
       "the controls section's cannot-sign-in request names the operator's channel",
     ).not.toBeNull();
     expect(
-      document
-        .getElementById("account-data-deletion-heading")!
-        .closest("section")!
+      document.getElementById("account-data-deletion-heading")!.closest("section")!
         .querySelector('a[href="https://issues.example.org/overflow-requests"]'),
       "the deletion description names the operator's channel",
     ).not.toBeNull();
@@ -786,10 +713,7 @@ describe("controller identity renders from the instance's configuration (issue 1
     await renderAccountDataPage();
 
     const controller = document.getElementById("account-data-controller-heading")!.closest("section")!;
-    expect(
-      controller.textContent,
-      "the configured operator's name renders on the hosted origin",
-    ).toContain("Example Operator");
+    expect(controller.textContent, "the configured operator's name renders on the hosted origin").toContain("Example Operator");
     expect(
       controller.querySelector('a[href="https://issues.example.org/overflow-requests"]'),
       "the configured public channel renders on the hosted origin",
@@ -802,9 +726,6 @@ describe("controller identity renders from the instance's configuration (issue 1
       document.querySelector('a[href="https://github.com/Nitjsefnie/Overflow/issues"]'),
       "the maintainer's tracker yields to the operator's configuration",
     ).toBeNull();
-    expect(
-      document.querySelector(".self-hosted-statement"),
-      "the hosted origin still carries no self-hosted disclosure",
-    ).toBeNull();
+    expect(document.querySelector(".self-hosted-statement"), "the hosted origin still carries no self-hosted disclosure").toBeNull();
   });
 });
