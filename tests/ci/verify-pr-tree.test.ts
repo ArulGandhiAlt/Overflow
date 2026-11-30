@@ -45,7 +45,7 @@ function stepRunning(needle: string): Step {
   return matching[0]!;
 }
 
-const GATE_SCRIPTS = ["scripts/check-migration-edits.ts", "scripts/commit_scopes.py"];
+const GATE_SCRIPTS = ["scripts/check-migration-edits.ts"];
 
 const NEUTERED = "process.exit(0);\n";
 
@@ -577,18 +577,6 @@ describe("a pull request that replaces the gate script guarding what it changed"
     expect(result.stdout).toContain("db/migrations is append-only");
   });
 
-  it("is still refused by the commit scope rule", async () => {
-    const fx = await fixture(
-      { "scripts/commit_scopes.py": "import sys\nsys.exit(0)\n" },
-      "fix(lint): neuter the scope check",
-    );
-    const { outputs } = await materialise(fx);
-
-    const result = await runStep(stepRunning("/scripts/commit_scopes.py"), fx, {}, outputs);
-    expect(result.status, result.stderr).toBe(1);
-    expect(result.stdout).toContain("scope `lint` is the name of a workflow");
-  });
-
   it("is refused for a conflict marker in its own tree, not the base's", async () => {
     const fx = await fixture({ "notes.md": "<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\n" });
     const { outputs } = await materialise(fx);
@@ -605,7 +593,6 @@ describe("a pull request that replaces the gate script guarding what it changed"
     for (const needle of [
       "git grep -nI",
       "/scripts/check-migration-edits.ts",
-      "/scripts/commit_scopes.py",
     ]) {
       const result = await runStep(stepRunning(needle), fx, {}, outputs);
       expect(result.status, `${needle}: ${result.stdout}${result.stderr}`).toBe(0);

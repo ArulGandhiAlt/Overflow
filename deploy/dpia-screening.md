@@ -89,7 +89,14 @@ inside the product persisting in the database
 (`src/lib/moderation/roles.ts`). The transition logic itself lives in
 `src/lib/moderation/transitions.ts` and
 `src/lib/moderation/postgres-store.ts`; the fold reads the resulting states,
-it does not set them.
+it does not set them. A moderator can also set a member of a team the owner
+leads to the owner's substantiated sanction: `applyOwnerSanction` in
+`src/lib/moderation/owner-sanction.ts` moves the member up to the owner's
+current state and writes one moderation event citing the owner's, and
+nothing propagates without that request. The route is
+`src/app/api/moderation/owner-sanction/route.ts`, which journals the action
+as `owner-sanction.apply` in the privileged-action log. (Route recorded
+2026-11-30, with the change that shipped it.)
 
 **Ban and recalibration reversal.** A moderator can reverse a recalibration
 or a ban inside the product: `closeRecalibration` and `reverseBan` in
@@ -97,16 +104,21 @@ or a ban inside the product: `closeRecalibration` and `reverseBan` in
 write the moderation event, and both lift the deactivation the sanction
 applied — the closure reactivates the account's whole still-registered
 inactive set, the ban reversal only the rows migration 060's
-`sanction_deactivated_at` flag records as sanction-deactivated. The ban
-route is `src/app/api/moderation/reversal/route.ts`, which journals the
-action as `ban.reverse` in the privileged-action log. The recalibration
-closure is reached through the moderation route's POST action
-(`src/app/api/moderation/route.ts`, which dispatches `closeRecalibration`
-around line 137 and journals `recalibration.close`). The route is
-disclosed in the `/account-data` notice's "Scoring and sanctions" section,
-with the sanction's effects on the account's repositories. (Route recorded
-2026-10-06, with the change that shipped it; the three routes above stand
-as screened on 2026-09-30.)
+`sanction_deactivated_at` flag records as sanction-deactivated. Both, and
+a granted sanction contest, also return to ACTIVE every member account whose
+last state change was a derived sanction citing one of the account's events,
+each through its own state's scope and with one moderation event of its own
+(`liftOwnerDerivedSanctionsInTransaction` in
+`src/lib/moderation/sanction-lift.ts`). The ban route is
+`src/app/api/moderation/reversal/route.ts`, which journals the action as
+`ban.reverse` in the privileged-action log. The recalibration closure is
+reached through the moderation route's `PATCH` action
+(`src/app/api/moderation/route.ts`, whose `createModerationClosePatchHandler`
+dispatches `closeRecalibration` and journals `recalibration.close`). The
+route is disclosed in the `/account-data` notice's "Scoring and sanctions"
+section, with the sanction's effects on the account's repositories. (Route
+recorded 2026-10-06, with the change that shipped it; the three routes above
+stand as screened on 2026-09-30.)
 
 **Correction and override requests.** A member may request a correction to a
 priced settlement or calibration, and a moderator grants or declines it

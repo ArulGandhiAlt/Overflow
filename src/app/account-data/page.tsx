@@ -584,9 +584,7 @@ export function AccountDataNotice() {
           <li>
             <strong>Access and export</strong> — download an export of the data stored about your
             account from your dashboard (see Your controls below); if you cannot sign in,{" "}
-            {identity.issuesUrl === null
-              ? "request it by contacting this copy's operator."
-              : "request it by opening an issue."}
+            {identity.issuesUrl === null ? "request it by contacting this copy's operator." : "request it by opening an issue."}
           </li>
           <li>
             <strong>Rectification</strong> — much of it self-corrects: signing in again re-reads
@@ -595,12 +593,12 @@ export function AccountDataNotice() {
             rest, contact the operator (see Controller and contact above).
           </li>
           <li>
-            <strong>Erasure</strong> — delete your account from your dashboard (What deletion
-            means, below, describes what deletion keeps as pseudonymised rows); if you cannot sign
-            in,{" "}
-            {identity.issuesUrl === null
-              ? "request it by contacting this copy's operator."
-              : "request it by opening an issue."}
+            <strong>Erasure</strong> — delete your account from your dashboard (What deletion means, below, describes
+            what deletion keeps as pseudonymised rows and when it is refused, an operator&apos;s deletion included); if
+            you cannot sign in,{" "}
+            {identity.issuesUrl === null ? "request it by contacting this copy's operator." : "request it by opening an issue."}{" "}
+            The operator can then complete the erasure without your signing in: it unregisters the repositories you sponsor and
+            distributes the balance of a team you lead among its current members, who may include you, as your request states.
           </li>
           <li>
             <strong>Restriction and objection</strong> — contact the operator. Concretely, the
@@ -663,7 +661,7 @@ export function AccountDataNotice() {
               <>
                 If you cannot sign in to Overflow, request deletion or an export of the data stored
                 about your account by contacting this copy&apos;s operator (see Controller and
-                contact above).
+                contact above); What deletion means, below, names when a deletion is refused.
               </>
             ) : (
               <>
@@ -672,8 +670,8 @@ export function AccountDataNotice() {
                 <a href={identity.issuesUrl} rel="noreferrer">
                   {displayUrl(identity.issuesUrl)}
                 </a>{" "}
-                from the GitHub account the request is about. For a public request no private
-                channel exists
+                from the GitHub account the request is about (What deletion means, below, names when a deletion is
+                refused). For a public request no private channel exists
                 {identity.sensitiveUrl === null
                   ? "."
                   : "; the Controller and contact section names the private route for anything sensitive."}
@@ -712,10 +710,7 @@ export function AccountDataNotice() {
           <li>Overflow&apos;s stored access token for your GitHub account</li>
           <li>your API token, if you have one</li>
           <li>your work-mail address, if you added one, and your work-mail confirmation history</li>
-          <li>
-            each linked GitLab identity&apos;s personal access token and GitLab login, which the same
-            placeholder replaces
-          </li>
+          <li>each linked GitLab identity&apos;s personal access token and GitLab login, which the same placeholder replaces</li>
         </ul>
         <p>Deletion keeps, and why:</p>
         <ul>
@@ -725,9 +720,9 @@ export function AccountDataNotice() {
             each identity
           </li>
           <li>
-            your role and standing: the enforcement state and confirmed-miscalibration count moderation
-            uses, the row&apos;s creation timestamp, and the stamp deletion writes. A moderator stays a moderator
-            unless the role is revoked
+            your standing: the enforcement state and confirmed-miscalibration count moderation uses, the row&apos;s
+            creation timestamp, and the stamp deletion writes. Not a moderator&apos;s role: deletion resets it to member,
+            and an account the operator configures as a moderator is promoted again at its next sign-in
           </li>
           <li>
             every ledger record, including their copies of your public GitHub login, which later
@@ -750,39 +745,43 @@ export function AccountDataNotice() {
             at once
           </li>
           <li>
-            signing in with GitHub again registers the account again and re-links the retained history;
+            signing in with GitHub again registers the account again and re-links the retained history and any team you lead;
             each GitLab identity must then be linked again from your dashboard
           </li>
         </ul>
         <p>Preconditions and limits:</p>
         <ul>
+          <li>Overflow refuses to delete an account that still sponsors a registered repository: unregister it from your dashboard first.</li>
           <li>
-            Overflow refuses to delete an account that still sponsors a registered repository. Unregister the
-            repository from your dashboard first.
+            Overflow refuses to delete a team lead&apos;s account while the team has another current member, a deleted account&apos;s
+            included, or a positive balance: on your <Link href="/team">team page</Link>, remove the members and distribute the balance,
+            which may go to you. Otherwise the team, its history, a negative balance and your own membership stay as they are.
+            An operator&apos;s deletion of your account is refused the same way until the team is cleared; if you cannot sign in, the
+            operator clears it as your request states, distributing the positive balance among the team&apos;s current members, who
+            may include you, and ending the other members&apos; memberships, while your own membership and the team&apos;s leadership
+            stay. Work merged while someone was a member of the team, but settled after your account&apos;s erasure, still credits the
+            released team, and nobody can distribute it unless you sign in again.
           </li>
           <li>
             Deletion does not revoke Overflow&apos;s authorization on GitHub. Revoke it yourself at{" "}
             <a href="https://github.com/settings/applications" rel="noreferrer">
               github.com/settings/applications
-            </a>
-            .
+            </a>.
           </li>
         </ul>
         <p>
-          To delete your account, use the &ldquo;Your account data&rdquo; section of your{" "}
-          <Link href="/dashboard">dashboard</Link>: deletion there confirms a fresh GitHub sign-in
-          first, and refuses while your account still sponsors a registered repository.
+          To delete your account, use the &ldquo;Your account data&rdquo; section of your <Link href="/dashboard">dashboard</Link>:
+          deletion there confirms a fresh GitHub sign-in first, and refuses in the two cases above.
         </p>
         <p>
           {identity.issuesUrl === null ? (
-            <>If you cannot sign in, request deletion by contacting this copy&apos;s operator.</>
+            <>If you cannot sign in, request deletion by contacting this copy&apos;s operator; the operator clears the two cases above first.</>
           ) : (
             <>
               If you cannot sign in, request deletion by opening an issue at{" "}
               <a href={identity.issuesUrl} rel="noreferrer">
                 {displayUrl(identity.issuesUrl)}
-              </a>
-              .
+              </a>; the operator clears the two cases above first.
             </>
           )}
         </p>

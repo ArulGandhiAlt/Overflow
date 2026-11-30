@@ -91,7 +91,7 @@ jobs:
             "$RUNNER_TEMP/base-package.json" package.json)
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
       - id: plan
-        uses: Nitjsefnie-Actions/test-ratchet/plan@caf72ff77921794d9573c8b8aabe008946dcca45 # v2.5.0
+        uses: Nitjsefnie-Actions/test-ratchet/plan@ec1dfcc968dd42508849ee61f5b923e10e817c12 # v2.5.1
         with:
           tests: |
             tests/**/*.test.ts
@@ -184,7 +184,7 @@ jobs:
       - name: Apply PostgreSQL migrations
         run: pnpm db:migrate
 
-      - uses: Nitjsefnie-Actions/test-ratchet/run@caf72ff77921794d9573c8b8aabe008946dcca45 # v2.5.0
+      - uses: Nitjsefnie-Actions/test-ratchet/run@ec1dfcc968dd42508849ee61f5b923e10e817c12 # v2.5.1
         with:
           runner: vitest
           tests: |
@@ -212,7 +212,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: Nitjsefnie-Actions/test-ratchet/report@caf72ff77921794d9573c8b8aabe008946dcca45 # v2.5.0
+      - uses: Nitjsefnie-Actions/test-ratchet/report@ec1dfcc968dd42508849ee61f5b923e10e817c12 # v2.5.1
         with:
           github-token: ${{ github.token }}
           cell: ubuntu-latest-node24.22.3
@@ -351,7 +351,10 @@ jobs:
           OVERFLOW_SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
         run: |
           tarball="shellcheck-v${OVERFLOW_SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
-          curl -fsSL --retry 3 -o "$tarball" \
+          curl --fail --silent --show-error --location \
+            --connect-timeout 10 --max-time 60 \
+            --retry 8 --retry-all-errors --retry-max-time 300 \
+            --output "$tarball" \
             "https://github.com/${OVERFLOW_SHELLCHECK_REPO}/releases/download/v${OVERFLOW_SHELLCHECK_VERSION}/${tarball}"
           echo "${OVERFLOW_SHELLCHECK_SHA256}  ${tarball}" | sha256sum -c -
           tar -xJf "$tarball" --strip-components=1 "shellcheck-v${OVERFLOW_SHELLCHECK_VERSION}/shellcheck"

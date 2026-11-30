@@ -96,16 +96,10 @@ describe("DELETE /api/account", () => {
 
   it("rejects unparseable JSON with INVALID_REQUEST", async () => {
     const deps = dependencies();
-    const request = new Request(requests.url, {
-      method: "DELETE",
-      headers: { origin: trustedOrigin, "content-type": "application/json" },
-      body: "{",
-    });
+    const request = new Request(requests.url, { method: "DELETE", headers: { origin: trustedOrigin, "content-type": "application/json" }, body: "{" });
     const response = await createAccountDeleteHandler(deps)(request);
     expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "INVALID_REQUEST", message: "A confirmation login is required." },
-    });
+    await expect(response.json()).resolves.toEqual({ error: { code: "INVALID_REQUEST", message: "A confirmation login is required." } });
     expect(deps.getSql).not.toHaveBeenCalled();
   });
 
@@ -133,19 +127,20 @@ describe("DELETE /api/account", () => {
     deps.findIdentity.mockResolvedValueOnce(null);
     const response = await createAccountDeleteHandler(deps)(requests.json({ confirmLogin: "Alice" }, "DELETE"));
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "FORBIDDEN", message: "A member account is required." },
-    });
+    await expect(response.json()).resolves.toEqual({ error: { code: "FORBIDDEN", message: "A member account is required." } });
     expect(deps.deleteAccount).not.toHaveBeenCalled();
   });
 
-  it("reports sponsor blockers with the exact repository list and retains the session", async () => {
+  it.each<[AccountDeletionOutcome, Record<string, unknown>]>([
+    [{ kind: "SPONSOR_BLOCKED", githubUserId: 42, repositories: [{ ownerName: "owner/repo", provider: "github", instanceUrl: null }] },
+      { repositories: [{ ownerName: "owner/repo", provider: "github", instanceUrl: null }] }],
+    [{ kind: "TEAM_LEAD_BLOCKED", githubUserId: 42, team: { id: "team-id", name: "The Tide" } }, { team: { id: "team-id", name: "The Tide" } }],
+  ])("reports a $kind refusal with what blocks it and retains the session", async (outcome, extra) => {
     const deps = dependencies();
-    const repositories = [{ ownerName: "owner/repo", provider: "github", instanceUrl: null }];
-    deps.deleteAccount.mockResolvedValueOnce({ kind: "SPONSOR_BLOCKED", githubUserId: 42, repositories });
+    deps.deleteAccount.mockResolvedValueOnce(outcome);
     const response = await createAccountDeleteHandler(deps)(requests.json({ confirmLogin: "Alice" }, "DELETE"));
     expect(response.status).toBe(409);
-    await expect(response.json()).resolves.toEqual({ error: { code: "SPONSOR_BLOCKED", message: expect.any(String), repositories } });
+    await expect(response.json()).resolves.toEqual({ error: { code: outcome.kind, message: expect.any(String), ...extra } });
     expect(deps.endSession).not.toHaveBeenCalled();
   });
 
@@ -156,16 +151,12 @@ describe("DELETE /api/account", () => {
     const response = await createAccountDeleteHandler(deps)(requests.json({ confirmLogin: "Alice" }, "DELETE"));
     expect(response.status).toBe(kind === "UNKNOWN_ACCOUNT" ? 403 : 502);
     if (kind === "UNKNOWN_ACCOUNT") {
-      await expect(response.json()).resolves.toEqual({
-        error: { code: "FORBIDDEN", message: "A member account is required." },
-      });
+      await expect(response.json()).resolves.toEqual({ error: { code: "FORBIDDEN", message: "A member account is required." } });
       expect(consoleError).not.toHaveBeenCalled();
     } else {
       const body = await response.text();
-      expect(JSON.parse(body)).toEqual({
-        error: { code: "UPSTREAM_FAILURE", message: "Unable to delete account." },
-      });
-      expect(body).not.toContain("Unexpected planned account deletion outcome.");
+      expect(JSON.parse(body)).toEqual({ error: { code: "UPSTREAM_FAILURE", message: "Unable to delete account." } });
+      expect(body).not.toContain("Unexpected PLANNED account deletion outcome.");
       expect(consoleError).toHaveBeenCalledTimes(1);
       expect(consoleError.mock.calls[0]![0]).toBe("Account delete outcome failed.");
       expect(consoleError.mock.calls[0]![1]).toBeInstanceOf(Error);
@@ -250,9 +241,7 @@ describe("production DELETE /api/account", () => {
     ["missing", undefined],
     ["non-numeric", "yesterday"],
   ])("uses the %s GitHub sign-in instant from auth()", async (_label, authenticatedAt) => {
-    productionAuth.mockResolvedValueOnce({
-      user: { id: "internal-id", role: "MEMBER", ...(authenticatedAt === undefined ? {} : { authenticatedAt }) },
-    });
+    productionAuth.mockResolvedValueOnce({ user: { id: "internal-id", role: "MEMBER", ...(authenticatedAt === undefined ? {} : { authenticatedAt }) } });
     productionGetSql.mockReturnValueOnce(sql);
     productionFindIdentity.mockResolvedValueOnce({ githubUserId: 42, githubLogin: "Alice" });
     productionDeleteAccount.mockResolvedValueOnce(deleted);
