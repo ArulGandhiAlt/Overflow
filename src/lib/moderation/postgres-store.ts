@@ -12,12 +12,17 @@ import {
   type ModerationStore,
   type ModerationStoreResult,
   type OpenAccountAuditStoreInput,
+  type OpenCitedAccountAuditStoreInput,
+  type OwnerSanction,
+  type OwnerSanctionStoreInput,
   type RecalibrationClosure,
   type ModeratorRoleChange,
   type ModeratorSummary,
 } from "@/lib/moderation/service";
+import { findMissingCitedRecord, type CitedRecord } from "@/lib/moderation/cited-records";
+import { applyOwnerSanction } from "@/lib/moderation/owner-sanction";
 import { normalizeModeratorGitHubUserIds } from "@/lib/moderation/roles";
-import { liftSanctionInTransaction } from "@/lib/moderation/sanction-lift";
+import { deactivateSanctionedRepositories, liftOwnerDerivedSanctionsInTransaction, liftSanctionInTransaction } from "@/lib/moderation/sanction-lift";
 import { deriveSubstantiatedState } from "@/lib/moderation/transitions";
 import { credentialKind, credentialTokenId } from "@/lib/moderation/writer-credential";
 import type { RouteCredentialReference } from "@/lib/security/route-credential";
@@ -36,6 +41,7 @@ type AuditRow = {
   prior_enforcement_state: EnforcementState;
   cohort_definition: unknown;
   cohort_statistics: unknown;
+  cited_records: CitedRecord[] | null;
 };
 
 type CalibrationPairRow = {
@@ -77,6 +83,67 @@ export class PostgresModerationStore implements ModerationStore {
   public async openAccountAudit(
     input: OpenAccountAuditStoreInput,
   ): Promise<ModerationStoreResult<AccountAudit>> {
+    return this.openAudit(input, input.cohort, (transaction, priorState) => transaction<AuditRow[]>`
+      insert into calibration_audits (
+        account_id,
+        repository_id,
+        reporter_id,
+        moderator_id,
+        state,
+        rationale,
+        sample_started_at,
+        sample_ended_at,
+        settled_sample_size,
+        prior_enforcement_state,
+        cohort_definition,
+        cohort_statistics
+      )
+      values (
+        ${input.targetAccountId},
+        ${input.repositoryId},
+        ${input.actorId},
+        ${input.actorId},
+        ${"OPEN"},
+        ${input.reason},
+        ${input.cohort.sampleStartedAt},
+        ${input.cohort.sampleEndedAt},
+        ${input.cohort.outsiderSettlementPairs.length},
+        ${priorState},
+        ${transaction.json(input.cohort as unknown as JSONValue)},
+        ${transaction.json(input.cohort.comparison as unknown as JSONValue)}
+      )
+      returning id, account_id, repository_id, state, prior_enforcement_state, cohort_definition, cohort_statistics, cited_records
+    `);
+  }
+
+  /**
+   * Opens an audit on records the moderator cites rather than on a calibration
+   * cohort, so it reaches an account with no settled pairs. Every cited id must
+   * name a row: one that does not answers not_found and nothing is written.
+   */
+  public async openCitedAccountAudit(
+    input: OpenCitedAccountAuditStoreInput,
+  ): Promise<ModerationStoreResult<AccountAudit>> {
+    return this.openAudit(input, null, async (transaction, priorState) => (
+      await findMissingCitedRecord(transaction, input.citedRecords) !== undefined ? null : transaction<AuditRow[]>`
+        insert into calibration_audits (
+          account_id, reporter_id, moderator_id, state, rationale, prior_enforcement_state, cited_records
+        )
+        values (
+          ${input.targetAccountId}, ${input.actorId}, ${input.actorId}, ${"OPEN"}, ${input.reason},
+          ${priorState},
+          ${transaction.json(input.citedRecords as unknown as JSONValue)}
+        )
+        returning id, account_id, repository_id, state, prior_enforcement_state, cohort_definition, cohort_statistics, cited_records
+      `
+    ));
+  }
+
+  private async openAudit(
+    input: { actorId: string; targetAccountId: string; reason: string; credential: RouteCredentialReference | null },
+    cohort: CalibrationCohortSnapshot | null,
+    insertAudit: (transaction: TransactionClient, priorState: EnforcementState) => Promise<AuditRow[] | null>,
+  ): Promise<ModerationStoreResult<AccountAudit>> {
     return this.sql.begin(async (transaction) => {
       const [target] = await transaction<UserRow[]>`
         select id, enforcement_state, confirmed_miscalibration_count
@@ -98,37 +165,11 @@ export class PostgresModerationStore implements ModerationStore {
         return { kind: "conflict" };
       }
 
-      const [audit] = await transaction<AuditRow[]>`
-        insert into calibration_audits (
-          account_id,
-          repository_id,
-          reporter_id,
-          moderator_id,
-          state,
-          rationale,
-          sample_started_at,
-          sample_ended_at,
-          settled_sample_size,
-          prior_enforcement_state,
-          cohort_definition,
-          cohort_statistics
-        )
-        values (
-          ${input.targetAccountId},
-          ${input.repositoryId},
-          ${input.actorId},
-          ${input.actorId},
-          ${"OPEN"},
-          ${input.reason},
-          ${input.cohort.sampleStartedAt},
-          ${input.cohort.sampleEndedAt},
-          ${input.cohort.outsiderSettlementPairs.length},
-          ${target.enforcement_state},
-          ${transaction.json(input.cohort as unknown as JSONValue)},
-          ${transaction.json(input.cohort.comparison as unknown as JSONValue)}
-        )
-        returning id, account_id, repository_id, state, prior_enforcement_state, cohort_definition, cohort_statistics
-      `;
+      const inserted = await insertAudit(transaction, target.enforcement_state);
+      if (inserted === null) {
+        return { kind: "not_found" };
+      }
+      const [audit] = inserted;
       if (audit === undefined) {
         throw new Error("Calibration audit insert returned no row.");
       }
@@ -146,7 +187,7 @@ export class PostgresModerationStore implements ModerationStore {
         priorState: target.enforcement_state,
         newState,
         reason: input.reason,
-        cohort: input.cohort,
+        cohort,
         recalibrationPlan: null,
         credential: input.credential,
       });
@@ -241,18 +282,7 @@ export class PostgresModerationStore implements ModerationStore {
         where id = ${audit.id}
       `;
       if (newState === "RECALIBRATING" || newState === "BANNED") {
-        // active = true is the flip guard: only rows actually deactivated are
-        // stamped, so already-inactive rows (sponsor-unregistered, or
-        // deactivated before migration 060 existed) keep whatever their
-        // history gives them and do not get re-stamped. active and the flag
-        // move in one statement so the invariant — the flag is non-null
-        // exactly while the row is sanction-deactivated — holds in every
-        // committed state.
-        await transaction`
-          update registered_repositories
-          set active = false, sanction_deactivated_at = now(), updated_at = now()
-          where sponsor_id = ${target.id} and active = true
-        `;
+        await deactivateSanctionedRepositories(transaction, target.id);
       }
       const cohort = toCohortSnapshot(audit);
       await insertModerationEvent(transaction, {
@@ -298,7 +328,7 @@ export class PostgresModerationStore implements ModerationStore {
       }
 
       const [audit] = await transaction<AuditRow[]>`
-        select id, account_id, repository_id, state, prior_enforcement_state, cohort_definition, cohort_statistics
+        select id, account_id, repository_id, state, prior_enforcement_state, cohort_definition, cohort_statistics, cited_records
         from calibration_audits
         where account_id = ${target.id} and state = ${"SUBSTANTIATED"}
         order by decided_at desc nulls last, id desc
@@ -335,6 +365,7 @@ export class PostgresModerationStore implements ModerationStore {
         recalibrationPlan: input.plan,
         credential: input.credential,
       });
+      await liftOwnerDerivedSanctionsInTransaction(transaction, target.id, { ...input, reason: input.plan, contestRequestId: null });
       return {
         kind: "ok",
         value: {
@@ -374,7 +405,7 @@ export class PostgresModerationStore implements ModerationStore {
       // impossible shape the store refuses rather than writes without an
       // anchor.
       const [audit] = await transaction<AuditRow[]>`
-        select id, account_id, repository_id, state, prior_enforcement_state, cohort_definition, cohort_statistics
+        select id, account_id, repository_id, state, prior_enforcement_state, cohort_definition, cohort_statistics, cited_records
         from calibration_audits
         where account_id = ${target.id} and state = ${"SUBSTANTIATED"}
         order by decided_at desc nulls last, id desc
@@ -400,7 +431,9 @@ export class PostgresModerationStore implements ModerationStore {
         cohort: toCohortSnapshot(audit),
         credential: input.credential,
         contestRequestId: null,
+        ownerSanctionEventId: null,
       });
+      await liftOwnerDerivedSanctionsInTransaction(transaction, target.id, { ...input, contestRequestId: null });
       return {
         kind: "ok",
         value: {
@@ -412,6 +445,10 @@ export class PostgresModerationStore implements ModerationStore {
         },
       };
     }) as Promise<ModerationStoreResult<BanReversal>>;
+  }
+
+  public async applyOwnerSanction(input: OwnerSanctionStoreInput): Promise<ModerationStoreResult<OwnerSanction>> {
+    return applyOwnerSanction(this.sql, input);
   }
 
   public async listModerators(): Promise<ModeratorSummary[]> {
@@ -583,7 +620,7 @@ async function insertModerationEvent(
     priorState: EnforcementState;
     newState: EnforcementState;
     reason: string;
-    cohort: CalibrationCohortSnapshot;
+    cohort: CalibrationCohortSnapshot | null;
     recalibrationPlan: string | null;
     credential: RouteCredentialReference | null;
   },
@@ -609,8 +646,8 @@ async function insertModerationEvent(
       ${input.priorState},
       ${input.newState},
       ${input.reason},
-      ${sql.json(input.cohort as unknown as JSONValue)},
-      ${sql.json(input.cohort.comparison as unknown as JSONValue)},
+      ${input.cohort === null ? sql`default` : sql.json(input.cohort as unknown as JSONValue)},
+      ${input.cohort === null ? sql`default` : sql.json(input.cohort.comparison as unknown as JSONValue)},
       ${input.recalibrationPlan},
       ${credentialKind(input.credential)},
       ${credentialTokenId(input.credential)}
@@ -643,7 +680,7 @@ async function lockTargetAndAudit(
   }
 
   const [audit] = await sql<AuditRow[]>`
-    select id, account_id, repository_id, state, prior_enforcement_state, cohort_definition, cohort_statistics
+    select id, account_id, repository_id, state, prior_enforcement_state, cohort_definition, cohort_statistics, cited_records
     from calibration_audits
     where id = ${auditId}
     for update
@@ -668,10 +705,15 @@ function toAccountAudit(
     targetState,
     confirmedPatternCount,
     cohort: toCohortSnapshot(row),
+    citedRecords: row.cited_records,
   };
 }
 
-function toCohortSnapshot(row: Pick<AuditRow, "cohort_definition" | "cohort_statistics">): CalibrationCohortSnapshot {
+/** A cited audit has no cohort: its snapshot columns hold the '{}' the evidence check requires. */
+function toCohortSnapshot(row: Pick<AuditRow, "cohort_definition" | "cohort_statistics" | "cited_records">): CalibrationCohortSnapshot | null {
+  if (row.cited_records !== null) {
+    return null;
+  }
   if (typeof row.cohort_definition !== "object" || row.cohort_definition === null) {
     throw new Error("Calibration audit cohort definition was invalid.");
   }

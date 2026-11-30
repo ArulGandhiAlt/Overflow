@@ -12,8 +12,8 @@
     3682
   ],
   ".github/workflows/ci-pr.yml": [
-    14385,
-    36012
+    14301,
+    35909
   ],
   ".github/workflows/ci.yml": [
     7386,
@@ -318,10 +318,6 @@
   "scripts/ci-base-freshness.sh": [
     1054,
     5179
-  ],
-  "scripts/commit_scopes.py": [
-    5577,
-    11125
   ],
   "scripts/container-build.sh": [
     1510,
