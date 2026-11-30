@@ -475,7 +475,6 @@ describe("the pull request suite workflow", () => {
       "check-ratchets.ts",
       "check-migration-edits.ts",
       "check-legal-revisions.ts",
-      "commit_scopes.py",
       "ci-base-freshness.sh",
       "await-pr-suite.ts",
     ]) {

@@ -79,10 +79,7 @@ describe("account re-registration after deletion", () => {
     expect(await getCurrentUserRole(seeded.id, sql)).toBe("MEMBER");
     // The snapshot the jwt refresh reads: the liveness state and, for a LIVE
     // row, the login the refreshed token must carry as its name.
-    expect(await findSessionAccountState(seeded.id, sql)).toEqual({
-      state: "LIVE",
-      githubLogin: "seeded-user",
-    });
+    expect(await findSessionAccountState(seeded.id, sql)).toEqual({ state: "LIVE", githubLogin: "seeded-user" });
 
     const outcome = await deleteAccount(sql, 9_900_001, { confirm: true });
     expect(outcome.kind).toBe("DELETED");
@@ -131,10 +128,7 @@ describe("account re-registration after deletion", () => {
     }, sql);
 
     expect((await settlementCreditor(fixture.repositoryId)).creditorId).toBe(creditorId);
-    expect(await findSessionAccountState(creditorId, sql)).toEqual({
-      state: "LIVE",
-      githubLogin: "octocat",
-    });
+    expect(await findSessionAccountState(creditorId, sql)).toEqual({ state: "LIVE", githubLogin: "octocat" });
     // The settlement row itself is untouched by both writes.
     const [settlement] = await sql<{ creditor_id: string }[]>`
       select creditor_id from settlements where id = ${settlementId}

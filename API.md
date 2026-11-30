@@ -27,6 +27,20 @@ the security reason and the change.
 
 **Version history:**
 
+- 2.3.0: `DELETE /api/account` adds the `409` `TEAM_LEAD_BLOCKED` refusal: the
+  account leads a team that has another current member or a positive balance,
+  and `error.team` names that team (`id`, `name`).
+- 2.2.0: `POST /api/moderation` also takes a second body shape that opens an
+  account audit on cited records instead of a calibration sample (see the
+  moderation routes below). The account audit `POST /api/moderation` and
+  `PATCH /api/moderation/<id>` answers add `citedRecords`, the records an
+  audit opened on cited records cites (`null` on an audit opened over a
+  calibration sample); such an audit's `cohort` is `null`. On
+  `GET /api/moderation/audits` such an audit's `settledSampleSize` is `null`,
+  it carries no `sampleStartedAt` or `sampleEndedAt`, its
+  `differenceBetweenMeans` is `0` because no cohort was compared, and it adds
+  `citedRecords`. Adds `PATCH /api/moderation/owner-sanction`, which sets a
+  team member to its owner's substantiated sanction.
 - 2.1.0: `POST /api/account/export` adds `teamsLed` (the team the account
   leads), `teamMemberships` (the account's team membership history) and
   `teamDistributions` (the team points distributed to the account). Each
@@ -657,6 +671,7 @@ describes what the deletion retains and scrubs.
 | 403 | `FORBIDDEN` | `A member account is required.` | Both: the session's account no longer exists. |
 | 403 | `REAUTHENTICATION_REQUIRED` | `Confirm your GitHub sign-in to delete your account.` | DELETE: sign in with GitHub again before confirming deletion. |
 | 409 | `SPONSOR_BLOCKED` | `Unregister your sponsored repositories before deleting your account.` | DELETE: `error.repositories` lists registrations that must be unregistered first. |
+| 409 | `TEAM_LEAD_BLOCKED` | `Remove your team's other members and distribute its balance before deleting your account.` | DELETE: the account leads the team `error.team` names (`id`, `name`), which still has another current member or a positive balance; on `/team`, remove the members and distribute the balance (the lead may take it). Checked after `SPONSOR_BLOCKED`. |
 | 413 | `PAYLOAD_TOO_LARGE` | `The request body is too large.` | DELETE: body exceeds `4 KiB`. |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | `The request must use the application/json content type.` | Both: a declared non-JSON media type. |
 | 429 | `RATE_LIMITED` | `Too many requests of this kind. Retry after the number of seconds the Retry-After header names.` | POST: the account's hourly export bound (`OVERFLOW_RATE_LIMIT_EXPORT_PER_HOUR`, default 3) is spent. Wait out the response's `Retry-After` interval, then retry. |
@@ -843,26 +858,28 @@ moderation body, and a query parameter named more than once is refused.
 
 | Method and path | Request | Success |
 | --- | --- | --- |
-| `GET /api/moderation/audits` | None. | `200`: the array of open account audits the moderation queue renders. |
+| `GET /api/moderation/audits` | None. | `200`: the array of open account audits the moderation queue renders. An audit opened on cited records has no sample window, a `settledSampleSize` of `null`, a `differenceBetweenMeans` of `0`, and its `citedRecords`. |
 | `GET /api/moderation/unwritable-closures` | None; moderator credential required. | `200` `{ "queue": <open unwritable closures>, "history": <past unwritable closures> }`. Each rejected-evidence closure includes `settlementId` or `calibrationId`, `latestCorrection`, and `viewerCanRequestCorrection`. |
 | `GET /api/moderation/cohort` | Query: `targetAccountId` (required), `sampleStartedAt`, `sampleEndedAt` (required timestamps), `repositoryId` (optional). | `200` `{ "preview": <calibration cohort preview> }`. |
 | `GET /api/moderation/recalibration` | Query: `targetAccountId` (required). | `200` `{ "preview": <the recalibration figure> }` — the trigger verdict over the latest substantiated audit's stored snapshot, beside every credit adjustment already applied. |
 | `GET /api/moderation/rederivation` | None. | `200` `{ "rederivation": <per-repository derived-row status>, "startupRecoverySkipped": <boolean> }`. |
 | `GET /api/moderation/moderators` | None. | `200` `{ "moderators": <the moderator roster> }`. |
 | `POST /api/moderation/moderators` | `{ "targetAccountId": <uuid>, "moderator": <boolean> }`; `true` grants the role and `false` revokes it. | `200` `{ "change": <the recorded moderator role change> }`. |
-| `POST /api/moderation` | `{ "targetAccountId": <uuid>, "repositoryId": <uuid, optional>, "sampleStartedAt": <timestamp>, "sampleEndedAt": <timestamp>, "reason": <nonblank, ≤2000 characters> }`. The sample end must be after the sample start. | `201` `{ "audit": <the opened account audit> }`. |
+| `POST /api/moderation` | Either `{ "targetAccountId": <uuid>, "repositoryId": <uuid, optional>, "sampleStartedAt": <timestamp>, "sampleEndedAt": <timestamp>, "reason": <nonblank, ≤2000 characters> }`, with the sample end after the sample start, or, on cited records, `{ "targetAccountId": <uuid>, "reason": <nonblank, ≤2000 characters>, "citedRecords": <one or more records> }`. A record is `{ "kind": "pull_request" \| "settlement" \| "ledger_entry", "id": <uuid> }` or `{ "kind": "issue_comment", "id": <uuid of the issue>, "commentId": <GitHub comment id, digits without a leading zero, ≤19 digits> }`; a `ledger_entry` names the settlement, moderation or dispute credit adjustment or team distribution row its entry is booked from. The two shapes do not mix: a body with a sample field and `citedRecords` is `422` `INVALID_REQUEST`, as is an empty `citedRecords`. The cited shape applies no sample-size floor, and a cited record that matches no row of its kind answers `404` `NOT_FOUND` with nothing written. | `201` `{ "audit": <the opened account audit> }`. |
 | `PATCH /api/moderation/<id>` | `{ "action": "dismiss" \| "substantiate", "reason": <nonblank, ≤2000 characters> }`. | `200` `{ "audit": <the decided audit> }`. |
-| `PATCH /api/moderation` | `{ "targetAccountId": <uuid>, "plan": <nonblank, ≤2000 characters> }`. | `200` `{ "recalibration": <the closed recalibration> }`. |
-| `PATCH /api/moderation/reversal` | `{ "targetAccountId": <uuid>, "reason": <nonblank, ≤2000 characters> }`. | `200` `{ "reversal": <the reversed ban> }` — the account returns to ACTIVE and exactly the repositories the sanction flagged are reactivated with their flag cleared; the confirmed-pattern count is untouched, so a later substantiated audit re-bans on its own figures. |
+| `PATCH /api/moderation` | `{ "targetAccountId": <uuid>, "plan": <nonblank, ≤2000 characters> }`. | `200` `{ "recalibration": <the closed recalibration> }`; every member account whose last state change was a derived sanction citing one of this account's events (`PATCH /api/moderation/owner-sanction`) returns to ACTIVE with it in the same transaction, through its own state's scope. |
+| `PATCH /api/moderation/reversal` | `{ "targetAccountId": <uuid>, "reason": <nonblank, ≤2000 characters> }`. | `200` `{ "reversal": <the reversed ban> }` — the account returns to ACTIVE and exactly the repositories the sanction flagged are reactivated with their flag cleared; the confirmed-pattern count is untouched, so a later substantiated audit re-bans on its own figures; every member account whose last state change was a derived sanction citing one of this account's events (`PATCH /api/moderation/owner-sanction`) returns to ACTIVE with it in the same transaction, through its own state's scope. |
+| `PATCH /api/moderation/owner-sanction` | `{ "memberAccountId": <uuid>, "ownerSanctionEventId": <uuid>, "reason": <nonblank, ≤2000 characters> }`. The event must be a WARNED, RECALIBRATING or BANNED event on one of the owner's substantiated audits, naming the owner's current state; the member must hold an open membership of the team the owner leads, and the owner's state must rank above the member's (ACTIVE and UNDER_AUDIT lowest, then WARNED, RECALIBRATING, BANNED). Otherwise `409` `CONFLICT`; an unknown event or member is `404` `NOT_FOUND`. | `200` `{ "sanction": <the member's move> }` — the member takes the owner's state as one moderation event citing the owner's event, its own confirmed-pattern count untouched; RECALIBRATING and BANNED take down the repositories it sponsors, as substantiation does, and WARNED takes down none. Nothing propagates without this request. |
 | `POST /api/moderation/recalibration/adjustment` | `{ "targetAccountId": <uuid>, "reason": <trimmed, may be blank, ≤2000 characters> }`. | `201` `{ "adjustment": <the applied credit adjustment> }` — the compensating adjustment the latest substantiated audit's snapshot supports. |
 | `POST /api/moderation/adjustments/reversal` | `{ "adjustmentId": <uuid>, "reason": <nonblank, ≤2000 characters> }`. | `201` `{ "reversal": <the mirroring adjustment> }` — negative lines and its own moderation event; the original adjustment row is untouched. |
 | `POST /api/moderation/rederivation` | `{ "repositoryId": <uuid> }`. | `200` `{ "request": <the queued re-derivation request> }`. |
 | `GET /api/moderation/contests` | None. | `200`: the array of OPEN sanction contest requests the moderation page renders — account login, the sanction's state, the filed reason, the filed date, oldest first. |
-| `POST /api/moderation/contests` | `{ "requestId": <uuid>, "decision": "GRANTED" \| "DENIED", "reason": <nonblank, ≤2000 characters> }`. | `200` `{ "request": <the decided contest request>, "sanctionLifted": <boolean>, "sanctionAlreadyGone": <boolean> }`. The deciding-moderator rule is enforced server-side: where the deciding moderator imposed the sanction and another live moderator exists, `403` `FORBIDDEN` carries the rule in the message; a sole-moderator decision is recorded on the request's `decidedBySoleModerator`. A granted contest lifts the contested sanction in the decision's transaction — `sanctionLifted` says so; where the sanction had already gone, the grant is recorded without a lift and `sanctionAlreadyGone` says so, with the journal line `sanction.contest.decide.already_gone` recording the same distinction. A denial moves nothing. |
+| `POST /api/moderation/contests` | `{ "requestId": <uuid>, "decision": "GRANTED" \| "DENIED", "reason": <nonblank, ≤2000 characters> }`. | `200` `{ "request": <the decided contest request>, "sanctionLifted": <boolean>, "sanctionAlreadyGone": <boolean> }`. The deciding-moderator rule is enforced server-side: where the deciding moderator imposed the sanction and another live moderator exists, `403` `FORBIDDEN` carries the rule in the message; a sole-moderator decision is recorded on the request's `decidedBySoleModerator`. A granted contest lifts the contested sanction in the decision's transaction, together with every member account whose last state change was a derived sanction citing one of the account's events — `sanctionLifted` says so; where the sanction had already gone, the grant is recorded without a lift and `sanctionAlreadyGone` says so, with the journal line `sanction.contest.decide.already_gone` recording the same distinction. A denial moves nothing. |
 
 Body limits: `32 KiB` on every moderation route except
-`PATCH /api/moderation/<id>` and `PATCH /api/moderation/reversal`, whose
-single-reason bodies are read under `8 KiB`.
+`PATCH /api/moderation/<id>`, `PATCH /api/moderation/reversal` and
+`PATCH /api/moderation/owner-sanction`, whose single-reason bodies are read
+under `8 KiB`.
 The moderator role POST uses the `32 KiB` limit and the shared moderator
 credential guard above: a live moderator session or its Overflow API token is
 required. Its two body fields are required and extra fields are rejected.

@@ -36,21 +36,15 @@ const createObjectURL = vi.fn<(blob: Blob) => string>(() => "blob:account-export
 const revokeObjectURL = vi.fn<(url: string) => void>(() => {});
 
 function stubBlobUrls(): void {
-  Object.defineProperty(URL, "createObjectURL", {
-    configurable: true, writable: true, value: createObjectURL,
-  });
-  Object.defineProperty(URL, "revokeObjectURL", {
-    configurable: true, writable: true, value: revokeObjectURL,
-  });
+  Object.defineProperty(URL, "createObjectURL", { configurable: true, writable: true, value: createObjectURL });
+  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, writable: true, value: revokeObjectURL });
 }
 
 const confirmLogin = "Ada";
 let click: MockInstance;
 
 function typedConfirmation(value = confirmLogin): void {
-  fireEvent.change(screen.getByLabelText("Type your GitHub login to confirm"), {
-    target: { value },
-  });
+  fireEvent.change(screen.getByLabelText("Type your GitHub login to confirm"), { target: { value } });
 }
 
 function reauthenticateForm(): HTMLFormElement | null {
@@ -115,10 +109,7 @@ describe("account controls panel", () => {
     fireEvent.change(confirmation, { target: { value: confirmLogin } });
     fireEvent.click(within(region).getByRole("button", { name: "Download export" }));
     fireEvent.click(deleteButton);
-    expect(fetchMock).toHaveBeenCalledExactlyOnceWith("/api/account/export", {
-      method: "POST",
-      credentials: "same-origin",
-    });
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith("/api/account/export", { method: "POST", credentials: "same-origin" });
 
     // The deletion explainer links the account-data notice's deletion section.
     const explainer = within(region).getByRole("link");
@@ -153,10 +144,7 @@ describe("account controls panel", () => {
     expect(revokedInClickTick).toBe(false);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(assign).not.toHaveBeenCalled();
-    expect(fetchMock).toHaveBeenCalledExactlyOnceWith("/api/account/export", {
-      method: "POST",
-      credentials: "same-origin",
-    });
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith("/api/account/export", { method: "POST", credentials: "same-origin" });
   });
 
   it.each([
@@ -164,9 +152,7 @@ describe("account controls panel", () => {
     [403, "FORBIDDEN", "A member account is required."],
     [502, "UPSTREAM_FAILURE", "Unable to export account data."],
   ])("reports a %s %s export refusal without triggering a download", async (status, code, message) => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
-      Response.json({ error: { code, message } }, { status }),
-    ));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ error: { code, message } }, { status })));
     render(<AccountControlsPanel reauthenticateAction={vi.fn(async () => {})} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Download export" }));
@@ -300,6 +286,27 @@ describe("account controls panel", () => {
     expect(assign).not.toHaveBeenCalled();
     expect(reauthenticateForm()).toBeNull();
     expect(screen.getByRole("button", { name: "Delete account" })).toBeEnabled();
+  });
+
+  it("links the blocking team to its page when deletion is team-lead-blocked, and clears each refusal's list on the next", async () => {
+    const refusal = (code: string, message: string, extra: object) => Response.json({ error: { code, message, ...extra } }, { status: 409 });
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(refusal("SPONSOR_BLOCKED", "sponsor-sentinel", { repositories: [{ ownerName: "octo/harbour", provider: "github", instanceUrl: null }] }))
+      .mockResolvedValueOnce(refusal("TEAM_LEAD_BLOCKED", "route-message-sentinel", { team: { id: "team-id", name: "The Tide" } }))
+      .mockResolvedValueOnce(refusal("CONFLICT", "other-sentinel", {})));
+    render(<AccountControlsPanel reauthenticateAction={vi.fn(async () => {})} />);
+    typedConfirmation();
+    const region = screen.getByRole("region", { name: "Your account data" });
+    fireEvent.click(screen.getByRole("button", { name: "Delete account" }));
+    expect(await within(region).findByRole("list")).toHaveTextContent("octo/harbour");
+    fireEvent.click(screen.getByRole("button", { name: "Delete account" }));
+    expect(await screen.findByText("route-message-sentinel")).toHaveRole("alert");
+    expect(within(region).getByRole("link", { name: "The Tide" })).toHaveAttribute("href", "/team");
+    expect(within(region).queryByRole("list")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Delete account" }));
+    await screen.findByText("other-sentinel");
+    expect(within(region).queryByRole("link", { name: "The Tide" })).toBeNull();
+    expect(assign).not.toHaveBeenCalled();
   });
 
   it("allows only one in-flight delete request and re-arms after the outcome", async () => {

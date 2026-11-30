@@ -221,9 +221,6 @@
       "tests/ci/comment-share.test.ts": [
         0.0
       ],
-      "tests/ci/commit-scopes.test.ts": [
-        2.71
-      ],
       "tests/ci/concurrency.test.ts": [
         0.01
       ],
@@ -1858,10 +1855,6 @@
       "tests/ci/comment-share.test.ts": [
         0.0
       ],
-      "tests/ci/commit-scopes.test.ts": [
-        3.56,
-        2.27
-      ],
       "tests/ci/concurrency.test.ts": [
         0.01
       ],
@@ -1953,7 +1946,8 @@
         0.63
       ],
       "tests/components/credit-issued.test.tsx": [
-        0.42
+        0.42,
+        1.53
       ],
       "tests/components/dashboard.test.tsx": [
         0.91
@@ -2139,7 +2133,8 @@
         0.81
       ],
       "tests/db/account-deletion.test.ts": [
-        0.56
+        0.56,
+        2.24
       ],
       "tests/db/account-pseudonymisation-schema.test.ts": [
         0.04
@@ -2152,7 +2147,9 @@
       ],
       "tests/db/api-token-delivery-window.test.ts": [
         3.54,
-        2.24
+        2.24,
+        5.04,
+        1.04
       ],
       "tests/db/api-token-expiry.test.ts": [
         0.54
@@ -2198,7 +2195,8 @@
       ],
       "tests/db/closed-pr-dispute-url.test.ts": [
         4.02,
-        2.56
+        2.56,
+        5.51
       ],
       "tests/db/closed-pr-disputes-schema.test.ts": [
         3.78,
@@ -2225,7 +2223,8 @@
         2.39
       ],
       "tests/db/data-subject-requests.test.ts": [
-        2.83
+        2.83,
+        5.64
       ],
       "tests/db/deploy-migration-status.test.ts": [
         0.97
@@ -2327,7 +2326,8 @@
         2.0
       ],
       "tests/db/reconciliation-evidence.test.ts": [
-        1.49
+        1.49,
+        2.73
       ],
       "tests/db/reconciliation-failure-cost.test.ts": [
         0.3
@@ -2386,7 +2386,8 @@
       ],
       "tests/db/schema.test.ts": [
         13.04,
-        7.95
+        7.95,
+        17.58
       ],
       "tests/db/shutdown-backlog-drain.test.ts": [
         3.1
@@ -2426,7 +2427,9 @@
         0.57
       ],
       "tests/db/team-settlements.test.ts": [
-        1.39
+        1.39,
+        2.83,
+        4.26
       ],
       "tests/db/team-store.test.ts": [
         0.51,
@@ -2566,6 +2569,9 @@
       ],
       "tests/deploy/unit-file.test.ts": [
         0.11
+      ],
+      "tests/deploy/verify-deps-before-run.test.ts": [
+        0.79
       ],
       "tests/deploy/webhook-upgrade-cli.test.ts": [
         4.94,
@@ -3055,7 +3061,8 @@
         3.01,
         4.03,
         6.4,
-        1.59
+        1.59,
+        8.99
       ],
       "tests/moderation/current-role.test.ts": [
         0.06
@@ -3065,7 +3072,9 @@
       ],
       "tests/moderation/postgres-store.test.ts": [
         2.79,
-        4.1
+        4.1,
+        5.92,
+        9.66
       ],
       "tests/moderation/service.test.ts": [
         0.05
@@ -3095,7 +3104,8 @@
         0.01
       ],
       "tests/repositories/postgres-store.test.ts": [
-        0.56
+        0.56,
+        1.9
       ],
       "tests/repositories/register.test.ts": [
         0.15

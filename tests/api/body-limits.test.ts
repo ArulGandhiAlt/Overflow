@@ -18,6 +18,7 @@ import {
 } from "@/app/api/moderation/route";
 import { createModerationReversalPostHandler } from "@/app/api/moderation/adjustments/reversal/route";
 import { createModeratorPostHandler } from "@/app/api/moderation/moderators/route";
+import { createModerationOwnerSanctionPatchHandler } from "@/app/api/moderation/owner-sanction/route";
 import { createModerationAdjustmentPostHandler } from "@/app/api/moderation/recalibration/adjustment/route";
 import { createRederivationPostHandler } from "@/app/api/moderation/rederivation/route";
 import { createSettlementOverridePatchHandler } from "@/app/api/overrides/[id]/route";
@@ -281,6 +282,17 @@ describe("over-limit request bodies are refused with 413", () => {
     expect(deps.createService).not.toHaveBeenCalled();
   });
 
+  it("PATCH /api/moderation/owner-sanction refuses a body past 8 KiB before the service", async () => {
+    const deps = moderatorDependencies();
+    const response = await createModerationOwnerSanctionPatchHandler(deps)(jsonRequest(
+      "/api/moderation/owner-sanction",
+      paddedBody(`{"memberAccountId":"${moderatorId}","ownerSanctionEventId":"${auditId}","reason":"`, `"}`, AUDIT_DECISION_LIMIT_BYTES + 1),
+      "PATCH",
+    ));
+    await expectPayloadTooLarge(response);
+    expect(deps.createService).not.toHaveBeenCalled();
+  });
+
   it("PATCH /api/overrides/[id] refuses a body past 8 KiB before the service", async () => {
     const deps = moderatorDependencies();
     const response = await createSettlementOverridePatchHandler(deps)(
@@ -457,9 +469,7 @@ describe("never-ending streamed bodies are cancelled, not drained", () => {
     const CHUNK_BYTES = 32 * 1024;
     const deps = repositoryDependencies();
     const { stream, record } = neverEndingStream(CHUNK_BYTES);
-    const response = await createRepositoryPostHandler(deps)(
-      streamRequest("/api/repositories", stream),
-    );
+    const response = await createRepositoryPostHandler(deps)(streamRequest("/api/repositories", stream));
     await expectPayloadTooLarge(response);
     expect(record.cancelled).toBe(true);
     expect(record.handedOutBytes).toBeLessThanOrEqual(REPOSITORIES_LIMIT_BYTES + CHUNK_BYTES);

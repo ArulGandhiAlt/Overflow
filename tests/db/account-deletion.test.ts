@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Sql } from "postgres";
 import type { StartedTestContainer } from "testcontainers";
@@ -12,6 +12,8 @@ import { validDifficultyScheme } from "../support/difficulty-scheme";
 import { materializeRepositoryFixture } from "../support/materialized-repository";
 import { startPostgresContainer } from "../support/postgres-container";
 import { DELETED_ACCOUNT_LOGIN, deleteAccount } from "@/lib/accounts/deletion";
+import { operatorUnregister, type OperatorUnregisterStore } from "@/lib/accounts/operator-unregister";
+import { PostgresRepositoryStore } from "@/lib/repositories/postgres-store";
 import { exportAccount, userForeignKeyExports, type AccountExport } from "@/lib/accounts/export";
 
 let sql: Sql;
@@ -21,11 +23,7 @@ let container: StartedTestContainer;
 const originalDatabaseUrl = process.env.OVERFLOW_DATABASE_URL;
 
 beforeAll(async () => {
-  const started = await startPostgresContainer({
-    database: "account_deletion_test",
-    user: "account_deletion_test",
-    password: "account_deletion_test",
-  });
+  const started = await startPostgresContainer({ database: "account_deletion_test", user: "account_deletion_test", password: "account_deletion_test" });
   container = started.container;
   process.env.OVERFLOW_DATABASE_URL = started.databaseUrl;
   sql = getSql();
@@ -163,10 +161,7 @@ async function seedDeletionCandidate(options: { forgeUserId?: number } = {}) {
 
 /** One table row as jsonb, by primary key. */
 async function rowJson(table: string, id: string): Promise<Record<string, unknown>> {
-  const [row] = await sql.unsafe<Record<string, unknown>[]>(
-    `select to_jsonb(t) as row from ${table} as t where t.id = $1`,
-    [id],
-  );
+  const [row] = await sql.unsafe<Record<string, unknown>[]>(`select to_jsonb(t) as row from ${table} as t where t.id = $1`, [id]);
   return row!.row as Record<string, unknown>;
 }
 
@@ -188,10 +183,56 @@ function collectKeys(value: unknown, into: string[] = []): string[] {
 }
 
 function sectionAt(document: AccountExport, path: string): unknown {
-  return path.split(".").reduce<unknown>(
-    (accumulator, key) => (accumulator as Record<string, unknown>)[key],
-    document,
-  );
+  return path.split(".").reduce<unknown>((accumulator, key) => (accumulator as Record<string, unknown>)[key], document);
+}
+
+/**
+ * A sponsor who cannot sign in (the fixture sponsor holds no OAuth token) with
+ * five live registrations, in the order the operator command lists them: a
+ * hooked GitHub one, a moderation-deactivated hooked GitLab one, an App one
+ * carrying a stale hook id, a hookless GitLab one, and the fixture's own hooked
+ * GitHub row. Only the hooked non-App rows queue a webhook cleanup.
+ */
+async function seedOperatorSponsor() {
+  const { sponsor, repositoryId } = await seedDeletionCandidate();
+  const add = async (o: { gitlab?: boolean; active?: boolean; hook?: boolean; app?: boolean }) => {
+    const n = 9_800_000 + nextSeedNumber();
+    const hook = o.hook ?? true;
+    const instanceUrl = o.gitlab ? `https://gitlab-${n}.example.com` : null;
+    await sql`
+      insert into registered_repositories (
+        github_repository_id, owner_name, sponsor_id, visibility, github_webhook_id, difficulty_scheme, active,
+        provider, instance_url, forge_project_id, registration_method,
+        webhook_credential_id, encrypted_webhook_secret, webhook_configured_at
+      ) values (
+        ${n}, ${`ops-${n}/repo`}, ${sponsor.id}, 'PUBLIC', ${hook ? n : null}, ${sql.json(validDifficultyScheme())}, ${o.active ?? true},
+        ${o.gitlab ? "gitlab" : "github"}, ${instanceUrl}, ${o.gitlab ? n : null}, ${o.app ? "app" : "oauth_hook"},
+        ${hook ? randomUUID() : null}, ${hook ? randomBytes(48) : null}, ${hook ? new Date() : null}
+      )
+    `;
+    return { ownerName: `ops-${n}/repo`, provider: o.gitlab ? "gitlab" : "github", instanceUrl, queuesWebhookCleanup: hook && !o.app };
+  };
+  const listed = [await add({}), await add({ gitlab: true, active: false }), await add({ app: true }), await add({ gitlab: true, hook: false })];
+  const [fixtureRow] = await sql<{ owner_name: string }[]>`select owner_name from registered_repositories where id = ${repositoryId}`;
+  return { sponsor, repositories: [...listed, { ownerName: fixtureRow!.owner_name, provider: "github", instanceUrl: null, queuesWebhookCleanup: true }] };
+}
+
+async function sponsorRegistrations(sponsorId: string) {
+  return await sql<Record<string, unknown>[]>`
+    select to_jsonb(t) as row from registered_repositories as t where t.sponsor_id = ${sponsorId} order by t.owner_name
+  `;
+}
+
+async function queuedCleanups(sponsorId: string) {
+  const owned = new Set((await sponsorRegistrations(sponsorId)).map((row) => (row.row as { owner_name: string }).owner_name));
+  return (await new PostgresRepositoryStore(sql).listAbandonedWebhookCleanups()).filter((record) => owned.has(record.ownerName))
+    .map(({ githubRepositoryId, ownerName, webhookId, provider, instanceUrl }) => ({ githubRepositoryId, ownerName, webhookId, provider, instanceUrl }))
+    .sort((left, right) => left.ownerName.localeCompare(right.ownerName));
+}
+
+async function ledgerTotals() {
+  const [row] = await sql<{ count: number; total: string }[]>`select count(*)::int as count, coalesce(sum(amount), 0)::text as total from ledger_entries`;
+  return row!;
 }
 
 describe("account deletion as pseudonymisation", () => {
@@ -298,10 +339,7 @@ describe("account deletion as pseudonymisation", () => {
     const outcome = await deleteAccount(sql, contributor.githubUserId, { confirm: true });
     expect(outcome.kind).toBe("DELETED");
 
-    const identities = await new PostgresFoldStore(sql).findForgeIdentitiesByForgeUserIds(
-      repository!.id,
-      [777],
-    );
+    const identities = await new PostgresFoldStore(sql).findForgeIdentitiesByForgeUserIds(repository!.id, [777]);
     expect(identities).toHaveLength(1);
     expect(identities[0]!.user.id).toBe(contributor.id);
     expect(identities[0]!.forgeUserId).toBe(777);
@@ -394,52 +432,80 @@ describe("account deletion as pseudonymisation", () => {
     ).toEqual(before.identities);
   });
 
-  it("case 6: refuses a sponsor until every registration is unregistered", async () => {
-    const blockedSeed = await seedDeletionCandidate();
-    const sponsor = blockedSeed.sponsor;
-    // Baselines BEFORE the refused call, so the "unchanged" assertions below
-    // compare against the true pre-call state.
-    const sponsorBefore = await usersRow(sponsor.id);
-    const registrationBefore = await rowJson("registered_repositories", blockedSeed.repositoryId);
+  it("case 6: refuses a sponsor until the operator's unregister releases every registration, so deletion completes", async () => {
+    const { sponsor, repositories } = await seedOperatorSponsor();
+    const before = { user: await usersRow(sponsor.id), registrations: await sponsorRegistrations(sponsor.id), ledger: await ledgerTotals() };
+    const blocked = await deleteAccount(sql, sponsor.githubUserId, { confirm: true });
+    expect(blocked).toMatchObject({ kind: "SPONSOR_BLOCKED", repositories: repositories.map(({ ownerName, provider, instanceUrl }) => ({ ownerName, provider, instanceUrl })) });
+    expect(await deleteAccount(sql, sponsor.githubUserId, { confirm: false })).toMatchObject({ kind: "SPONSOR_BLOCKED" });
 
-    const outcome = await deleteAccount(sql, sponsor.githubUserId, { confirm: true });
-    expect(outcome.kind).toBe("SPONSOR_BLOCKED");
-    if (outcome.kind === "SPONSOR_BLOCKED") {
-      expect(outcome.repositories).toEqual([
-        { ownerName: blockedSeed.ownerName, provider: "github", instanceUrl: null },
-      ]);
+    // The dry run lists what would happen and writes nothing.
+    const planned = await operatorUnregister(sql, sponsor.githubUserId, { confirm: false });
+    expect(planned).toStrictEqual({ kind: "PLANNED", githubUserId: sponsor.githubUserId, accountId: sponsor.id, repositories });
+    expect({ user: await usersRow(sponsor.id), registrations: await sponsorRegistrations(sponsor.id) }).toEqual({ user: before.user, registrations: before.registrations });
+    expect(await queuedCleanups(sponsor.id)).toEqual([]);
+
+    const done = await operatorUnregister(sql, sponsor.githubUserId, { confirm: true });
+    expect(done).toStrictEqual({
+      kind: "UNREGISTERED", githubUserId: sponsor.githubUserId, accountId: sponsor.id,
+      repositories: repositories.map((row) => ({ ...row, outcome: "UNREGISTERED" })),
+    });
+    for (const { row } of await sponsorRegistrations(sponsor.id)) {
+      expect(row).toMatchObject({ active: false, webhook_credential_id: null, encrypted_webhook_secret: null, webhook_configured_at: null });
+      expect((row as { unregistered_at: unknown }).unregistered_at).not.toBeNull();
     }
-    // The refusal writes nothing to the sponsor's row or registration.
-    expect(await usersRow(sponsor.id)).toEqual(sponsorBefore);
-    expect(await rowJson("registered_repositories", blockedSeed.repositoryId)).toEqual(registrationBefore);
+    // Exactly the hooked non-App rows queued their hook, as the row held it; no credit moved.
+    const queued = new Set(repositories.filter((row) => row.queuesWebhookCleanup).map((row) => row.ownerName));
+    type StoredRow = { github_repository_id: number; owner_name: string; github_webhook_id: number; provider: string; instance_url: string | null };
+    expect(await queuedCleanups(sponsor.id)).toEqual(before.registrations.map(({ row }) => row as StoredRow).filter((row) => queued.has(row.owner_name)).map((row) => ({
+      githubRepositoryId: row.github_repository_id, ownerName: row.owner_name, webhookId: row.github_webhook_id, provider: row.provider, instanceUrl: row.instance_url,
+    })));
+    expect(await ledgerTotals()).toEqual(before.ledger);
 
-    // The blocker check runs for a dry run too: a sponsor cannot even plan
-    // a deletion while a registration is live.
-    const dryRun = await deleteAccount(sql, sponsor.githubUserId, { confirm: false });
-    expect(dryRun.kind).toBe("SPONSOR_BLOCKED");
-    expect(await usersRow(sponsor.id)).toEqual(sponsorBefore);
+    expect(await deleteAccount(sql, sponsor.githubUserId, { confirm: true })).toMatchObject({ kind: "DELETED", alreadyDeleted: false, removedApiTokens: 0, scrubbedForgeIdentities: 0 });
+    expect(await operatorUnregister(sql, sponsor.githubUserId, { confirm: true })).toMatchObject({ kind: "UNREGISTERED", repositories: [] });
+    expect(await operatorUnregister(sql, 9_876_543_211, { confirm: true })).toStrictEqual({ kind: "UNKNOWN_ACCOUNT", githubUserId: 9_876_543_211 });
+  });
 
-    // A moderation-deactivated registration (active=false, unregistered_at
-    // null) still blocks: it can be reactivated by moderation.
-    const deactivatedSeed = await seedDeletionCandidate();
-    await sql`update registered_repositories set active = false where id = ${deactivatedSeed.repositoryId}`;
-    const deactivated = await deleteAccount(sql, deactivatedSeed.sponsor.githubUserId, { confirm: true });
-    expect(deactivated.kind).toBe("SPONSOR_BLOCKED");
+  it("case 6a: queues each hook before its unregister write and reports a row the store does not unregister", async () => {
+    const { sponsor, repositories } = await seedOperatorSponsor();
+    const real = new PostgresRepositoryStore(sql);
+    const calls: string[] = [];
+    const faulty = (ownerName: string, fault: () => ReturnType<OperatorUnregisterStore["unregisterRepository"]>): OperatorUnregisterStore => ({
+      saveAbandonedWebhookCleanup: (record) => real.saveAbandonedWebhookCleanup(record),
+      unregisterRepository: (input) => { calls.push(input.ownerName); return input.ownerName === ownerName ? fault() : real.unregisterRepository(input); },
+    });
+    const live = async () => (await sponsorRegistrations(sponsor.id)).filter(({ row }) => (row as { unregistered_at: unknown }).unregistered_at === null)
+      .map(({ row }) => (row as { owner_name: string }).owner_name);
+    const [first, second] = repositories.map((row) => row.ownerName);
 
-    // Unregistration (not mere deactivation) unblocks the first sponsor.
-    await sql`
-      update registered_repositories set active = false, unregistered_at = now()
-      where sponsor_id = ${sponsor.id}
-    `;
-    const after = await deleteAccount(sql, sponsor.githubUserId, { confirm: true });
-    expect(after).toMatchObject({ kind: "DELETED", alreadyDeleted: false, removedApiTokens: 0, scrubbedForgeIdentities: 0 });
+    // The first row's write throws after its hook was queued: the record outlives the failure, nothing after it ran.
+    await expect(operatorUnregister(sql, sponsor.githubUserId, { confirm: true }, faulty(first!, () => Promise.reject(new Error("write failed"))))).rejects.toThrow("write failed");
+    expect(calls).toEqual([first]);
+    expect(await queuedCleanups(sponsor.id)).toMatchObject([{ ownerName: first }]);
+    expect(await live()).toHaveLength(repositories.length);
+
+    // A refusal on the second row is reported beside the rows that did unregister.
+    calls.length = 0;
+    const incomplete = await operatorUnregister(sql, sponsor.githubUserId, { confirm: true }, faulty(second!, async () => ({ kind: "FORBIDDEN" })));
+    expect(calls).toEqual(repositories.map((row) => row.ownerName));
+    expect(incomplete).toMatchObject({
+      kind: "UNREGISTER_INCOMPLETE",
+      repositories: repositories.map((row) => ({ ownerName: row.ownerName, outcome: row.ownerName === second ? "FORBIDDEN" : "UNREGISTERED" })),
+    });
+    expect(await live()).toEqual([second]);
+
+    // ALREADY_UNREGISTERED, which a concurrent unregistration answers, is not a failure.
+    const already = await operatorUnregister(sql, sponsor.githubUserId, { confirm: true }, faulty(second!, async () => ({ kind: "ALREADY_UNREGISTERED", repository: {} as never })));
+    expect(already).toMatchObject({ kind: "UNREGISTERED", repositories: [{ ownerName: second, outcome: "ALREADY_UNREGISTERED" }] });
+
+    // A rerun with the real store converges on the one row left.
+    expect(await operatorUnregister(sql, sponsor.githubUserId, { confirm: true })).toMatchObject({ kind: "UNREGISTERED", repositories: [{ ownerName: second, outcome: "UNREGISTERED" }] });
+    expect(await live()).toEqual([]);
   });
 
   it("case 7: an unknown account is reported and left alone", async () => {
-    expect(await deleteAccount(sql, 9_876_543_210, { confirm: true })).toStrictEqual({
-      kind: "UNKNOWN_ACCOUNT",
-      githubUserId: 9_876_543_210,
-    });
+    expect(await deleteAccount(sql, 9_876_543_210, { confirm: true })).toStrictEqual({ kind: "UNKNOWN_ACCOUNT", githubUserId: 9_876_543_210 });
   });
 
   it("case 8: exports the account before and after deletion without any secret material", async () => {
@@ -466,9 +532,7 @@ describe("account deletion as pseudonymisation", () => {
     const [storedToken] = await sql<{ created_at: Date; expires_at: Date }[]>`
       select created_at, expires_at from api_tokens where user_id = ${contributor.id}
     `;
-    expect(new Date(exported.apiToken!.expiresAt).toISOString()).toEqual(
-      storedToken!.expires_at.toISOString(),
-    );
+    expect(new Date(exported.apiToken!.expiresAt).toISOString()).toEqual(storedToken!.expires_at.toISOString());
 
     expect(exported.forgeIdentities).toHaveLength(1);
     expect(exported.forgeIdentities[0]!.forgeUserId).toBe(777);
@@ -478,9 +542,7 @@ describe("account deletion as pseudonymisation", () => {
     expect(exported.settlements.asCreditor).toHaveLength(1);
     expect(exported.moderationEvents.asTarget).toHaveLength(1);
     expect(exported.authoredPullRequests).toHaveLength(1);
-    expect(Number(exported.authoredPullRequests[0]!.github_pull_request_id)).toBe(
-      Number(seed.contributorPullRequestGithubId),
-    );
+    expect(Number(exported.authoredPullRequests[0]!.github_pull_request_id)).toBe(Number(seed.contributorPullRequestGithubId));
 
     // No stored secret bytes anywhere, in either encoding. The forge token is
     // read back as stored: a fresh encryption has a fresh IV and could never match.
@@ -488,11 +550,7 @@ describe("account deletion as pseudonymisation", () => {
     const [storedForgeToken] = await sql<{ encrypted_token: Buffer }[]>`
       select encrypted_token from user_forge_identities where user_id = ${contributor.id}
     `;
-    const secretBytes = [
-      Buffer.from("github-oauth-token-bytes", "utf8"),
-      seed.apiTokenHash,
-      Buffer.from(storedForgeToken!.encrypted_token),
-    ];
+    const secretBytes = [Buffer.from("github-oauth-token-bytes", "utf8"), seed.apiTokenHash, Buffer.from(storedForgeToken!.encrypted_token)];
     for (const bytes of secretBytes) {
       expect(serialized).not.toContain(bytes.toString("utf8"));
       expect(serialized.toLowerCase()).not.toContain(bytes.toString("hex"));
@@ -734,9 +792,7 @@ describe("account deletion as pseudonymisation", () => {
       where c.contype = 'f' and c.confrelid = 'users'::regclass
       order by 1
     `).map((row) => row.pair).sort();
-    const declaredPairs = userForeignKeyExports
-      .map((entry) => `${entry.table}.${entry.column}`)
-      .sort();
+    const declaredPairs = userForeignKeyExports.map((entry) => `${entry.table}.${entry.column}`).sort();
     expect(declaredPairs).toEqual(catalogPairs);
     const [{ columns }] = await sql<{ columns: string[] }[]>`select array_agg(a.attname::text) as columns from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey) where i.indrelid = 'reconciliation_sweep_rounds'::regclass and i.indisprimary`;
     expect(userForeignKeyExports.find((entry) => entry.table === "reconciliation_sweep_rounds")).toMatchObject({ orderBy: columns });
@@ -754,9 +810,7 @@ describe("account deletion as pseudonymisation", () => {
       // An empty seed could only ever match an empty expectation, so each
       // section must hold at least the row this case planted.
       expect(expected.length, `section ${entry.path} is seeded`).toBeGreaterThan(0);
-      expect(sectionAt(exported, entry.path), `section ${entry.path}`).toEqual(
-        expected.map((row) => row.row),
-      );
+      expect(sectionAt(exported, entry.path), `section ${entry.path}`).toEqual(expected.map((row) => row.row));
     }
 
     // The explicit sections carry their seeded rows too, secrets as booleans.
@@ -765,8 +819,7 @@ describe("account deletion as pseudonymisation", () => {
     expect(exported.forgeIdentities).toHaveLength(1);
     expect(exported.forgeIdentities[0]!.hasStoredToken).toBe(true);
     expect(exported.apiToken).not.toBeNull();
-    const [workMail] = await sql<{ created_at: Date; confirm_expires_at: Date; confirmed_at: Date; last_notified_at: Date;
-      last_digest_at: Date }[]>`
+    const [workMail] = await sql<{ created_at: Date; confirm_expires_at: Date; confirmed_at: Date; last_notified_at: Date; last_digest_at: Date }[]>`
       select created_at, confirm_expires_at, confirmed_at, last_notified_at, last_digest_at
       from contributor_work_mail_subscriptions where user_id = ${exporter.id}
     `;
@@ -785,12 +838,7 @@ describe("account deletion as pseudonymisation", () => {
     await store.issueToken(user.id, hash);
 
     // Sanity, live case: the token resolves its account before deletion.
-    await expect(store.findAccountByTokenHash(hash)).resolves.toEqual({
-      id: user.id,
-      tokenId: expect.any(String),
-      role: "MEMBER",
-      enforcementState: "ACTIVE",
-    });
+    await expect(store.findAccountByTokenHash(hash)).resolves.toEqual({ id: user.id, tokenId: expect.any(String), role: "MEMBER", enforcementState: "ACTIVE" });
 
     await deleteAccount(sql, user.githubUserId, { confirm: true });
 

@@ -99,37 +99,27 @@ function proofContext(id: string): { params: Promise<{ id: string }> } {
 
 describe("GET /api/settlements", () => {
   it("answers an anonymous request with the 401 sign-in refusal, before the query runs", async () => {
-    const dependencies = historyDependencies({
-      getSession: vi.fn().mockResolvedValue(null),
-    });
+    const dependencies = historyDependencies({ getSession: vi.fn().mockResolvedValue(null) });
 
     const response = await createSettlementsGetHandler(dependencies)(settlementsRequest());
 
     expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "UNAUTHENTICATED", message: "Sign in is required." },
-    });
+    await expect(response.json()).resolves.toEqual({ error: { code: "UNAUTHENTICATED", message: "Sign in is required." } });
     expect(dependencies.listSettlementHistory).not.toHaveBeenCalled();
   });
 
   it("answers a member whose account no longer exists with the 403 member refusal, before the query runs", async () => {
-    const dependencies = historyDependencies({
-      getCurrentRole: vi.fn().mockResolvedValue(null),
-    });
+    const dependencies = historyDependencies({ getCurrentRole: vi.fn().mockResolvedValue(null) });
 
     const response = await createSettlementsGetHandler(dependencies)(settlementsRequest());
 
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({
-      error: { code: "FORBIDDEN", message: "A member account is required." },
-    });
+    await expect(response.json()).resolves.toEqual({ error: { code: "FORBIDDEN", message: "A member account is required." } });
     expect(dependencies.listSettlementHistory).not.toHaveBeenCalled();
   });
 
   it("answers 200 with the settlement history the query returned", async () => {
-    const dependencies = historyDependencies({
-      listSettlementHistory: vi.fn().mockResolvedValue([historyRow]),
-    });
+    const dependencies = historyDependencies({ listSettlementHistory: vi.fn().mockResolvedValue([historyRow]) });
 
     const response = await createSettlementsGetHandler(dependencies)(settlementsRequest());
 
@@ -139,9 +129,7 @@ describe("GET /api/settlements", () => {
   });
 
   it("answers a query failure with the route's 502", async () => {
-    const dependencies = historyDependencies({
-      listSettlementHistory: vi.fn().mockRejectedValue(new Error("ledger outage")),
-    });
+    const dependencies = historyDependencies({ listSettlementHistory: vi.fn().mockRejectedValue(new Error("ledger outage")) });
 
     const response = await createSettlementsGetHandler(dependencies)(settlementsRequest());
 
@@ -154,23 +142,13 @@ describe("GET /api/settlements", () => {
 
 describe("GET /api/settlements/[id]", () => {
   it("answers 200 with the settlement proof and the correction requests raised against it", async () => {
-    const correctionsService = {
-      listRequestsForSettlement: vi.fn().mockResolvedValue([correction]),
-    };
-    const dependencies = proofDependencies({
-      createCorrectionsService: vi.fn().mockResolvedValue(correctionsService),
-    });
+    const correctionsService = { listRequestsForSettlement: vi.fn().mockResolvedValue([correction]) };
+    const dependencies = proofDependencies({ createCorrectionsService: vi.fn().mockResolvedValue(correctionsService) });
 
-    const response = await createSettlementProofGetHandler(dependencies)(
-      settlementProofRequest(),
-      proofContext(settlementId),
-    );
+    const response = await createSettlementProofGetHandler(dependencies)(settlementProofRequest(), proofContext(settlementId));
 
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({
-      settlement: proof,
-      corrections: [correction],
-    });
+    await expect(response.json()).resolves.toEqual({ settlement: proof, corrections: [correction] });
     expect(dependencies.getSettlementProof).toHaveBeenCalledExactlyOnceWith(
       memberId,
       settlementId,

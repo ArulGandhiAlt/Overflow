@@ -10,6 +10,12 @@ import { parseGitHubWebhookDeliveryDetailed } from "@/lib/github/webhook-schema"
 import * as repositoryFold from "@/lib/fold/repository-fold";
 import { reconcileRepository, type ReconciliationGateway } from "@/lib/fold/reconcile";
 import { reconcileRepositoryAsSponsor } from "@/lib/fold/reconcile-as-sponsor";
+import { CLOSURE_RECHECK_LIMIT } from "@/lib/fold/closure-recheck";
+import { RECONCILIATION_FULL_REPAIR_MS } from "@/lib/fold/full-repair-interval";
+import { runNextReconciliationJob } from "@/lib/fold/reconciliation-worker";
+import { PostgresRepositorySizeStore } from "@/lib/fold/repository-size";
+import { PostgresSponsorSweepRoundStore } from "@/lib/fold/sponsor-sweep-round-store";
+import { sweepReconciliations } from "@/lib/fold/sweep";
 import type { GitHubIssue, GitHubIssueReference, GitHubPullRequest, GitHubPullRequestReview, GitHubSubject } from "@/lib/github/types";
 import { credentialBinding, encryptToken } from "@/lib/security/token-cipher";
 import { GitHubGateway } from "@/lib/github/client";
@@ -558,6 +564,74 @@ describe("incremental reconciliation", () => {
       .toEqual([{ graphql_cost: cost, graphql_cost_sponsor_id: sponsorId,
         graphql_observed_responses: observedResponses, graphql_unmeasured_responses: unmeasuredResponses }]);
     expect(await sql`select * from repository_reconciliation_usage where repository_id = ${f.id}`).toEqual(usageBefore);
+  });
+
+  // Mutants: DIFF_ONLY_SLOT_ENQUEUES_SWEEP, DIFF_ONLY_SPONSOR_GETS_NO_SLOT.
+  it("lands a closing pull request linked after its issue closed on a diff-only repository, with no delivery and no full pass", async () => {
+    const f = await fixture();
+    const [linked, issue] = [f.issues[0]!, f.issues[1]!];
+    const pr = issue.closingPullRequests[0]!;
+    issue.closingPullRequests = [];
+    await f.run();
+    expect(await closuresOf(f.id, issue.id)).toEqual([{ kind: "NO_CLOSING_PULL_REQUEST" }]);
+    // The link moves no updated_at and records no dirty subject: only the slot's fold can see it.
+    issue.closingPullRequests = [pr];
+    f.clock = new Date(start.getTime() + RECONCILIATION_FULL_REPAIR_MS);
+    await sql`insert into repository_reconciliation_sizes (repository_id, total_count, measured_at) values (${f.id}, 5000, ${f.clock})`;
+    await sql`delete from repository_reconciliation_jobs`;
+    const sponsorId = (await f.store.getRepository(f.id))!.sponsor.id;
+    await sweepReconciliations({ listActiveRepositorySponsors: async () => [{ repositoryId: f.id, sponsorId }], now: () => f.clock,
+      round: new PostgresSponsorSweepRoundStore(sql), sizeStore: new PostgresRepositorySizeStore(sql),
+      enqueue: (repositoryId, reason) => f.store.enqueueReconciliationJob(repositoryId, reason) });
+    expect(await sql`select reason from repository_reconciliation_jobs where repository_id = ${f.id}`).toEqual([{ reason: "WEBHOOK" }]);
+    expect(await runNextReconciliationJob({ store: f.store, now: () => f.clock, scheduleLeaseRenewal: () => () => {}, onFailure: () => {},
+      reconcile: (_id, options) => f.run(options) })).toBe("RECONCILED");
+    expect(f.scans).toEqual([undefined, "2026-09-08T09:59:00.000Z"]);
+    expect(f.issueReads).toEqual([issue.number]);
+    expect(f.diffReads).toContain(pr.number);
+    // The fixture's evidence is rejected for its catalog label: the fold's own derivation, as for an issue linked from the start.
+    expect(await closuresOf(f.id, issue.id)).toEqual(await closuresOf(f.id, linked.id));
+    expect(await closuresOf(f.id, issue.id)).toEqual([{ kind: "SETTLEMENT_EVIDENCE_REJECTED" }]);
+    expect(await sql`select pr.github_pull_request_id::int as id from settlements s join pull_requests pr on pr.id = s.pull_request_id
+      where pr.repository_id = ${f.id} order by 1`).toEqual([{ id: linked.closingPullRequests[0]!.id }, { id: pr.id }]);
+  });
+
+  // Mutants: RECHECK_CURSOR_NOT_PERSISTED, RECHECK_CURSOR_CLEARED_BY_A_QUIET_FOLD, RECHECK_ANY_KIND, RECHECK_ANY_REPOSITORY,
+  // RECHECK_UNLIMITED, RECHECK_EVERY_FOLD, RECHECK_NO_WRAP_PAST_THE_HIGHEST_ID, RECHECK_UNSORTED.
+  it("re-reads at most the limit of no-closing-pull-request closures per open-listing interval, rotating by issue id", async () => {
+    const other = await fixture();
+    other.issues[1]!.closingPullRequests = [];
+    await other.run();
+    expect(await closuresOf(other.id, other.issues[1]!.id)).toEqual([{ kind: "NO_CLOSING_PULL_REQUEST" }]);
+    const f = await fixture();
+    const template = f.issues[1]!;
+    const issue = (number: number, closingPullRequests: GitHubPullRequest[]): GitHubIssue => {
+      const id = externalId++;
+      return { ...structuredClone(template), id, number, closingPullRequests, history: [{ ...template.history[0]!, id: `opening-${id}` }] };
+    };
+    // The lowest id holds another kind of closure: a foreign closing pull request.
+    const foreign = issue(1, [{ ...template.closingPullRequests[0]!, repositoryGitHubId: f.githubRepositoryId + 1 }]);
+    const limit = CLOSURE_RECHECK_LIMIT;
+    // Numbers fall as ids rise, so the candidates reach the re-check out of id order.
+    const closed = Array.from({ length: limit * 3 / 2 }, (_, index) => issue(limit * 3 / 2 + 1 - index, []));
+    const byId = closed.map(({ number }) => number);
+    f.issues = [foreign, ...closed];
+    await f.run();
+    expect(await closuresOf(f.id, foreign.id)).toEqual([{ kind: "CROSS_REPOSITORY_CLOSING_PULL_REQUEST" }]);
+    const fold = async (clock: string, reads: number[]) => {
+      f.issueReads.length = 0;
+      await f.runAt(clock, { reason: "WEBHOOK" });
+      expect(f.issueReads).toEqual(reads);
+    };
+    await fold("2026-09-08T10:02:00Z", []);
+    await fold("2026-09-08T16:00:00Z", byId.slice(0, limit));
+    // A fold that re-checks nothing keeps the stored cursor.
+    await fold("2026-09-08T16:02:00Z", []);
+    await fold("2026-09-08T22:00:00Z", [...byId.slice(limit), ...byId.slice(0, limit / 2)]);
+    await fold("2026-09-09T04:00:00Z", byId.slice(limit / 2));
+    // The cursor now holds the highest id, so the next re-check starts again from the lowest.
+    await fold("2026-09-09T10:00:00Z", byId.slice(0, limit));
+    expect([f.reviewReads, f.diffReads]).toEqual([[], []]);
   });
 
   // Mutants: ENQUEUE_PR_ENVELOPE_AS_ISSUE.

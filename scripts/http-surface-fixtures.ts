@@ -52,6 +52,7 @@ import type {
   CalibrationCohortSnapshot,
   ModeratorRoleChange,
   ModeratorSummary,
+  OwnerSanction,
   RecalibrationClosure,
 } from "../src/lib/moderation/service.ts";
 import type {
@@ -412,6 +413,7 @@ const fixtureAccountAudit: AccountAudit = {
   targetState: "UNDER_AUDIT",
   confirmedPatternCount: 12,
   cohort: fixtureCohortSnapshot,
+  citedRecords: null,
 };
 
 const fixtureCohortPreview: CalibrationCohortPreview = {
@@ -442,6 +444,12 @@ const fixtureBanReversal: BanReversal = {
   targetState: "ACTIVE",
   confirmedPatternCount: 12,
   reactivatedRepositories: [fixtureRepositoryRowId],
+};
+
+/** A team member set to its owner's live ban. */
+const fixtureOwnerSanction: OwnerSanction = {
+  memberAccountId: fixtureTargetId, ownerAccountId: fixtureMemberId, ownerSanctionEventId: fixtureAuditId,
+  priorState: "ACTIVE", targetState: "BANNED", confirmedPatternCount: 0,
 };
 
 const fixtureCreditAdjustmentLines = [
@@ -641,6 +649,11 @@ export const fixtureBanReversalInput = {
   reason: "The flagged pattern was re-reviewed and does not hold.",
 };
 
+/** The PATCH /api/moderation/owner-sanction body. */
+export const fixtureOwnerSanctionInput = {
+  memberAccountId: fixtureTargetId, ownerSanctionEventId: fixtureAuditId, reason: "The member acts for its banned owner.",
+};
+
 /** The POST /api/moderation/recalibration/adjustment body. */
 export const fixtureAdjustmentInput = {
   targetAccountId: fixtureTargetId,
@@ -699,6 +712,7 @@ export function fixtureModerationRouteDependencies(): ModerationRouteDependencie
       substantiateAccountAudit: async () => ({ ...fixtureAccountAudit, state: "SUBSTANTIATED" }),
       closeRecalibration: async () => fixtureRecalibrationClosure,
       reverseBan: async () => fixtureBanReversal,
+      applyOwnerSanction: async () => fixtureOwnerSanction,
     }),
   };
 }
